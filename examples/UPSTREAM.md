@@ -41,7 +41,7 @@ you run those integrations.
 ## External projects that fit
 
 Lumo is an OpenAI-compatible endpoint with vision, so integrations that accept a custom base URL can
-usually be pointed straight at it: `https://lumo.proton.me/api/ai/v1`.
+usually be pointed straight at it: `https://lumo-api.proton.me/v1`.
 
 **[LLM Vision](https://github.com/valentinfrlch/ha-llmvision)** — in the default HACS store, and the
 strongest fit. Analyses images, video, live camera feeds and Frigate events; keeps an event timeline

@@ -29,7 +29,7 @@ from custom_components.lumo.entity import LumoBaseLLMEntity
 
 
 def lumo_error(cls: type[openai.APIStatusError], status: int, message: str) -> openai.APIStatusError:
-    response = httpx.Response(status, request=httpx.Request("POST", "https://lumo.proton.me/api/ai/v1"))
+    response = httpx.Response(status, request=httpx.Request("POST", "https://lumo-api.proton.me/v1"))
     return cls(message, response=response, body={"Code": 0, "Error": message})
 
 

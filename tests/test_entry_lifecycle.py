@@ -11,7 +11,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 import openai
 
-from custom_components.lumo import async_setup_entry, async_update_options
+from custom_components.lumo import async_migrate_entry, async_setup_entry, async_update_options
 from custom_components.lumo.config_flow import LumoConfigFlow
 
 
@@ -87,6 +87,46 @@ def test_setup_rejects_silent_anonymous_fallback_and_retries_connection_errors(m
             monkeypatch.setattr(integration, "async_validate_connection", probe)
             with pytest.raises(expected):
                 await async_setup_entry(hass, SimpleNamespace(data={"api_key": "bad"}))
+        finally:
+            await hass.async_stop(force=True)
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize(
+    ("base_url", "expected"),
+    [
+        ("https://lumo.proton.me/api/ai/v1", "https://lumo-api.proton.me/v1"),
+        ("http://localhost:8080/v1", "http://localhost:8080/v1"),
+        (None, None),
+    ],
+)
+def test_migration_moves_only_the_legacy_default_base_url(base_url, expected):
+    async def main():
+        hass = HomeAssistant(tempfile.mkdtemp())
+        try:
+            hass.config_entries = ConfigEntries(hass, {})
+            await hass.config_entries.async_initialize()
+            data = {"api_key": "key"}
+            if base_url is not None:
+                data["base_url"] = base_url
+            entry = ConfigEntry(
+                domain="lumo",
+                title="Lumo",
+                data=data,
+                source="user",
+                version=2,
+                minor_version=1,
+                options={},
+                unique_id=None,
+                discovery_keys={},
+                subentries_data=[],
+            )
+            hass.config_entries._entries[entry.entry_id] = entry
+            assert await async_migrate_entry(hass, entry)
+            assert (entry.version, entry.minor_version) == (2, 2)
+            assert entry.data.get("base_url") == expected
+            assert entry.data["api_key"] == "key"
         finally:
             await hass.async_stop(force=True)
 

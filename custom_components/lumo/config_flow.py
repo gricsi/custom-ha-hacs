@@ -119,7 +119,7 @@ class LumoConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle a config flow for Lumo."""
 
     VERSION = 2
-    MINOR_VERSION = 1
+    MINOR_VERSION = 2
 
     async def _async_probe(self, user_input: dict[str, Any]) -> dict[str, str]:
         """Probe the endpoint and key. Returns field errors, empty when all is well."""

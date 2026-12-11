@@ -13,7 +13,9 @@ DEFAULT_AI_TASK_NAME = "Lumo AI Task"
 DEFAULT_NAME = "Lumo"
 
 CONF_BASE_URL = "base_url"
-DEFAULT_CONF_BASE_URL = "https://lumo.proton.me/api/ai/v1"
+DEFAULT_CONF_BASE_URL = "https://lumo-api.proton.me/v1"
+# Pre-GA default; entries still pointing here are moved to the new default on migration.
+LEGACY_CONF_BASE_URL = "https://lumo.proton.me/api/ai/v1"
 CONF_SKIP_AUTHENTICATION = "skip_authentication"
 DEFAULT_SKIP_AUTHENTICATION = False
 

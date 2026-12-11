@@ -33,7 +33,7 @@ Setup asks for three things, all optional except in the obvious case:
 | Field | Default | Notes |
 | --- | --- | --- |
 | API key | *(blank)* | From the *Manage keys* page at lumo.proton.me. Leave blank to use the anonymous tier. |
-| Base URL | `https://lumo.proton.me/api/ai/v1` | Editable, so a pre-GA path change is a UI edit, not a release. |
+| Base URL | `https://lumo-api.proton.me/v1` | Editable, so a pre-GA path change is a UI edit, not a release. |
 | Skip authentication | off | Skips the reachability and key check during setup. |
 
 All three stay editable afterwards: *Settings → Devices & Services → Lumo →* the three-dot menu on the
@@ -132,7 +132,7 @@ remaining per model, and raises a repair issue when the key is rejected or the q
 
 ## What changed from OmniConv
 
-The load-bearing difference: **Lumo has no Responses API.** `POST /api/ai/v1/responses` returns 404.
+The load-bearing difference: **Lumo has no Responses API.** `POST /v1/responses` returns 404.
 OmniConv is built entirely on `client.responses.create`, so pointing it at Lumo by changing the base
 URL would 404 every single request. The whole entity layer was ported to `chat/completions`.
 

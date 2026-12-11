@@ -30,6 +30,7 @@ from .const import (
     DEFAULT_CONVERSATION_NAME,
     DEFAULT_NAME,
     DEFAULT_SKIP_AUTHENTICATION,
+    LEGACY_CONF_BASE_URL,
     DOMAIN,
     LOGGER,
     RECOMMENDED_AI_TASK_OPTIONS,
@@ -195,6 +196,13 @@ async def async_migrate_entry(hass: HomeAssistant, entry: LumoConfigEntry) -> bo
         )
         hass.config_entries.async_add_subentry(entry, conversation_subentry)
         hass.config_entries.async_add_subentry(entry, ai_task_subentry)
+
+    if entry.version == 2 and entry.minor_version < 2:
+        new_data = entry.data.copy()
+        # Only the old default moves; a custom base URL is the user's choice.
+        if new_data.get(CONF_BASE_URL) == LEGACY_CONF_BASE_URL:
+            new_data[CONF_BASE_URL] = DEFAULT_CONF_BASE_URL
+        hass.config_entries.async_update_entry(entry, data=new_data, minor_version=2)
 
     LOGGER.debug("Migration to version %s:%s successful", entry.version, entry.minor_version)
 

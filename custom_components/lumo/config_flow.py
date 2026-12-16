@@ -298,6 +298,7 @@ class LumoSubentryFlowHandler(ConfigSubentryFlow):
         if user_input is not None:
             try:
                 self.options = quick_setup_options(user_input)
+                self.options[CONF_SERVER_TOOLS] = user_input.get(CONF_SERVER_TOOLS, [])
             except ValueError as err:
                 errors[str(err)] = f"{err}_required"
             else:
@@ -317,6 +318,14 @@ class LumoSubentryFlowHandler(ConfigSubentryFlow):
                             SelectSelectorConfig(
                                 options=list(TOOL_PRESETS),
                                 translation_key=CONF_TOOLS,
+                                multiple=True,
+                                mode=SelectSelectorMode.LIST,
+                            )
+                        ),
+                        vol.Optional(CONF_SERVER_TOOLS, default=[]): SelectSelector(
+                            SelectSelectorConfig(
+                                options=SERVER_TOOLS,
+                                translation_key=CONF_SERVER_TOOLS,
                                 multiple=True,
                                 mode=SelectSelectorMode.LIST,
                             )

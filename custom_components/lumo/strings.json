@@ -77,12 +77,14 @@
           "data": {
             "name": "Name",
             "tools": "Tools",
+            "server_tools": "Lumo server tools",
             "node_red_url": "Node-RED URL",
             "node_red_username": "Node-RED username",
             "node_red_password": "Node-RED password",
             "customize": "Customize everything"
           },
           "data_description": {
+            "server_tools": "Optional read-only tools run by Lumo: web search, page extraction and weather. None are enabled by default.",
             "tools": "Reading the log, device details and the Node-RED flows is read-only. Controlling devices calls Home Assistant actions.",
             "node_red_url": "Only for Node-RED. The address of the Node-RED editor, e.g. http://192.168.1.10:1880 \u2014 the HA host's IP, not a container name.",
             "node_red_username": "Leave empty if the Node-RED editor has no login. Give Lumo a read-only Node-RED user.",

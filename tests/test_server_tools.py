@@ -71,6 +71,7 @@ def test_recorded_sse_events_are_progress_and_images_are_collected():
     ("chat.tool_call", {"name": "web_extract", "arguments": "bad json"}),
     ("chat.tool_call", {"name": None, "arguments": []}),
     ("chat.tool_result", {"id": "unknown"}),
+    ("chat.tool_result", {"id": "s1", "error": {"message": "Search failed"}}),
     ("chat.tool_call", None),
     ("lumo.image_data", {"data": "cG5n"}),
     ("future.event", {"tool_calls": [{"name": "never_execute"}]}),
@@ -82,6 +83,42 @@ def test_optional_events_without_collector_do_not_break_text(event, data):
             deltas = [d async for d in _transform_stream(SimpleNamespace(), stream, "e")]
             assert deltas[-1] == {"content": "Done."}
             assert not any("tool_calls" in d or d.get("role") == "tool_result" for d in deltas)
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize("event", ["chat.tool_call", "chat.tool_result"])
+def test_non_json_server_tool_events_are_skipped(event):
+    async def main():
+        body = f"event: {event}\ndata: not JSON\n\n" + sse(None, text_chunk())
+        async with client_for(body) as client:
+            stream = await client.chat.completions.create(model="lumo-max", messages=[], stream=True)
+            deltas = [d async for d in _transform_stream(SimpleNamespace(), stream, "e")]
+            assert deltas == [{"role": "assistant"}, {"content": "Done."}]
+
+    asyncio.run(main())
+
+
+def test_stream_adapter_preserves_sdk_options(monkeypatch):
+    from custom_components.lumo.entity import _LumoStream
+
+    original_init = _LumoStream.__init__
+    captured = []
+
+    def capture_init(self, **kwargs):
+        captured.append(kwargs["options"])
+        original_init(self, **kwargs)
+
+    monkeypatch.setattr(_LumoStream, "__init__", capture_init)
+
+    async def main():
+        async with client_for(sse(None, text_chunk())) as client:
+            stream = await client.chat.completions.create(model="lumo-max", messages=[], stream=True)
+            assert stream._options is not None
+            deltas = [d async for d in _transform_stream(SimpleNamespace(), stream, "e")]
+            assert captured == [stream._options]
+            assert captured[0] is stream._options
+            assert deltas[-1] == {"content": "Done."}
 
     asyncio.run(main())
 
@@ -98,8 +135,8 @@ def test_stream_errors_still_raise():
 
 
 @pytest.mark.parametrize("selected", [None, [], SERVER_TOOLS, ["generate_image", "weather"]])
-@pytest.mark.parametrize("ha_tools", [False, True])
-def test_server_tools_only_when_selected(selected, ha_tools):
+@pytest.mark.parametrize("ha_tools", [False, True, *SERVER_TOOLS])
+def test_server_tools_only_when_selected(selected, ha_tools, caplog):
     async def main():
         hass = HomeAssistant(tempfile.mkdtemp())
         loader.async_setup(hass)
@@ -107,7 +144,7 @@ def test_server_tools_only_when_selected(selected, ha_tools):
         try:
             body = (
                 sse("chat.tool_call", {"id": "s1", "name": "weather"})
-                + sse("chat.tool_result", {"id": "s1"})
+                + sse("chat.tool_result", {"id": "s1", "error": {"message": "Weather unavailable"}})
                 + sse(None, text_chunk())
             )
             async with client_for(body, requests) as client:
@@ -120,15 +157,23 @@ def test_server_tools_only_when_selected(selected, ha_tools):
                 log = conversation.ChatLog(hass, "cid")
                 log.async_add_user_content(conversation.UserContent(content="hello"))
                 if ha_tools:
-                    log.llm_api = SimpleNamespace(tools=[ReadOnlyTool()], custom_serializer=None)
+                    tool = ReadOnlyTool()
+                    if isinstance(ha_tools, str):
+                        tool.name = ha_tools
+                    log.llm_api = SimpleNamespace(tools=[tool], custom_serializer=None)
                 await entity._async_handle_chat_log(log)
                 assert len(requests) == 1
                 assert not log.unresponded_tool_results
+                assert log.content[-1].content == "Done."
                 tools = requests[0].get("tools", [])
                 assert [t for t in tools if "name" in t] == [
-                    {"name": name} for name in selected or [] if name in SERVER_TOOLS
+                    {"name": name} for name in selected or [] if name in SERVER_TOOLS and name != ha_tools
                 ]
-                assert len([t for t in tools if t.get("type") == "function"]) == int(ha_tools)
+                assert len([t for t in tools if t.get("type") == "function"]) == int(bool(ha_tools))
+                if isinstance(ha_tools, str):
+                    assert tools[0]["function"]["name"] == ha_tools
+                    if ha_tools in (selected or []):
+                        assert f"server tool '{ha_tools}' was omitted" in caplog.text
                 if not selected and not ha_tools:
                     assert "tools" not in requests[0]
         finally:

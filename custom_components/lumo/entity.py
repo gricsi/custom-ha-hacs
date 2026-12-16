@@ -303,7 +303,7 @@ def _convert_content_to_messages(
 
 
 class _LumoStream(AsyncStream[ChatCompletionChunk]):
-    """Preserve named Lumo events which the SDK otherwise discards."""
+    """Preserve event names the SDK strips when yielding their payloads."""
 
     async def _iter_events(self) -> AsyncGenerator[ServerSentEvent]:
         async for event in super()._iter_events():
@@ -312,7 +312,13 @@ class _LumoStream(AsyncStream[ChatCompletionChunk]):
             ):
                 if event.event not in ("chat.tool_call", "chat.tool_result", "lumo.image_data"):
                     continue
-                yield ServerSentEvent(data=json.dumps({"event": event.event, "data": event.json()}))
+                try:
+                    data = event.json()
+                except json.JSONDecodeError:
+                    if event.event in ("chat.tool_call", "chat.tool_result"):
+                        continue
+                    raise
+                yield ServerSentEvent(data=json.dumps({"event": event.event, "data": data}))
             else:
                 yield event
 
@@ -363,7 +369,9 @@ async def _transform_stream(
     started = False
     server_calls: dict[str, str] = {}
     if isinstance(stream, AsyncStream):
-        stream = _LumoStream(cast_to=ChatCompletionChunk, response=stream.response, client=stream._client)
+        stream = _LumoStream(
+            cast_to=ChatCompletionChunk, response=stream.response, client=stream._client, options=stream._options
+        )
 
     # Tool calls whose arguments were not JSON, answered after the assistant message.
     rejected: list[conversation.ToolResultContentDeltaDict] = []
@@ -406,6 +414,8 @@ async def _transform_stream(
             if not isinstance(data, dict):
                 data = chunk.model_dump() if hasattr(chunk, "model_dump") else {}
             if event in ("chat.tool_call", "chat.tool_result"):
+                # Known gap against Lumo's docs: server calls/results are progress only,
+                # not replayed in history.
                 if not started:
                     yield {"role": "assistant"}
                     started = True
@@ -594,8 +604,14 @@ class LumoBaseLLMEntity(Entity):
                     "anything. Expose entities under Settings > Voice assistants > Expose."
                 )
 
-        if server_tools := [name for name in options.get(CONF_SERVER_TOOLS, []) if name in SERVER_TOOLS]:
-            model_args.setdefault("tools", []).extend({"name": name} for name in server_tools)
+        function_names = {tool["function"]["name"] for tool in model_args.get("tools", [])}
+        for name in options.get(CONF_SERVER_TOOLS, []):
+            if name not in SERVER_TOOLS:
+                continue
+            if name in function_names:
+                LOGGER.warning("Lumo server tool '%s' was omitted because a custom function has the same name", name)
+                continue
+            model_args.setdefault("tools", []).append({"name": name})
 
         perf.checkpoint(f"Format tools ({len(model_args.get('tools', []))} tools)")
 

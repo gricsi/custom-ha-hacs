@@ -7,7 +7,7 @@ from base64 import b64decode
 from binascii import Error as Base64Error
 from json import JSONDecodeError, loads as json_loads
 from struct import unpack
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from homeassistant.components import ai_task, conversation
 from homeassistant.config_entries import ConfigEntry
@@ -24,6 +24,7 @@ if TYPE_CHECKING:
     from . import LumoConfigEntry
 
 _LOGGER = logging.getLogger(__name__)
+_MAX_ENCODED_IMAGE_SIZE = 20 * 1024 * 1024
 
 
 async def async_setup_entry(
@@ -60,10 +61,16 @@ class LumoTaskEntity(ai_task.AITaskEntity, LumoBaseLLMEntity):
         chat_log: conversation.ChatLog,
     ) -> ai_task.GenImageTaskResult:
         """Generate an image using Lumo's streaming server tool."""
-        state = LumoStreamState()
-        await self._async_handle_chat_log(chat_log, tools=[{"name": "generate_image"}], stream_state=state)
+        result: ai_task.GenImageTaskResult | None = None
+        event_count = 0
 
-        for event in state.image_data:
+        def collect_image(event: dict[str, Any]) -> None:
+            """Decode the first image without retaining subsequent image payloads."""
+            nonlocal result, event_count
+            event_count += 1
+            _LOGGER.debug("Lumo image event %s keys: %s", event_count, list(event))
+            if result is not None:
+                return
             # The guides specify PNG/base64 but do not document the payload keys.
             payload = event.get("data") if isinstance(event.get("data"), dict) else event
             encoded = next(
@@ -75,19 +82,24 @@ class LumoTaskEntity(ai_task.AITaskEntity, LumoBaseLLMEntity):
                 None,
             )
             if not encoded:
-                continue
-            if encoded.startswith("data:image/png;base64,"):
+                return
+            if len(encoded) > _MAX_ENCODED_IMAGE_SIZE:
+                _LOGGER.debug("Lumo image exceeds the encoded size limit")
+                return
+            encoded = encoded.strip()
+            if encoded[:22].lower() == "data:image/png;base64,":
                 encoded = encoded.split(",", 1)[1]
             try:
-                image_data = b64decode(encoded, validate=True)
+                image_data = b64decode("".join(encoded.split()), validate=True)
             except (Base64Error, ValueError):
-                continue
+                _LOGGER.debug("Invalid image base64; image data may be split across events")
+                return
             if not image_data.startswith(b"\x89PNG\r\n\x1a\n"):
-                continue
+                return
             width = height = None
             if len(image_data) >= 24 and image_data[12:16] == b"IHDR":
                 width, height = unpack(">II", image_data[16:24])
-            return ai_task.GenImageTaskResult(
+            result = ai_task.GenImageTaskResult(
                 image_data=image_data,
                 conversation_id=chat_log.conversation_id,
                 mime_type="image/png",
@@ -99,7 +111,23 @@ class LumoTaskEntity(ai_task.AITaskEntity, LumoBaseLLMEntity):
                 ),
             )
 
-        raise HomeAssistantError("Lumo did not return a valid PNG image from generate_image")
+        state = LumoStreamState(image_handler=collect_image)
+        await self._async_handle_chat_log(
+            chat_log, tools=[{"name": "generate_image"}], stream_state=state, single_request=True
+        )
+        _LOGGER.debug("Lumo returned %s image events", event_count)
+        if result is not None:
+            return result
+        text = next(
+            (
+                content.content
+                for content in reversed(chat_log.content)
+                if isinstance(content, conversation.AssistantContent) and content.content
+            ),
+            "",
+        )
+        detail = f": {text[:300]}" if text else ""
+        raise HomeAssistantError(f"Lumo did not return a valid PNG image from generate_image{detail}")
 
     async def _async_generate_data(
         self,

@@ -7,9 +7,10 @@ Forked from [mLupine/OmniConv](https://github.com/mLupine/OmniConv), which is it
 because Lumo and OpenAI do not share a wire protocol — see [What changed](#what-changed-from-omniconv).
 Licensed MIT; see [NOTICE.md](NOTICE.md) for what is inherited from upstream and under what terms.
 
-> **Status: pre-GA.** The Lumo API is not publicly released. Model ids, quotas, and the endpoint path
-> may all move before launch. The base URL is an editable field precisely so a path change does not
-> require a new release.
+> **Status:** Proton now publishes [Lumo API developer docs](https://developer.proton.me/lumo-api).
+> API access requires a plan that includes it — Lumo Ultra, Lumo business plans, or Proton Visionary —
+> and credits; see [Proton's setup guide](https://proton.me/support/lumo-api-get-started).
+> The base URL stays editable so a path change does not require a new release.
 
 ## Install
 
@@ -32,8 +33,8 @@ Setup asks for three things, all optional except in the obvious case:
 
 | Field | Default | Notes |
 | --- | --- | --- |
-| API key | *(blank)* | From the *Manage keys* page at lumo.proton.me. Leave blank to use the anonymous tier. |
-| Base URL | `https://lumo-api.proton.me/v1` | Editable, so a pre-GA path change is a UI edit, not a release. |
+| API key | *(blank)* | From the **API keys** tab on Lumo's API page at lumo.proton.me. The integration still permits a blank key for anonymous access, but Proton's documented setup requires a key and an eligible plan. |
+| Base URL | `https://lumo-api.proton.me/v1` | Editable, so a path change is a UI edit, not a release. |
 | Skip authentication | off | Skips the reachability and key check during setup. |
 
 All three stay editable afterwards: *Settings → Devices & Services → Lumo →* the three-dot menu on the
@@ -65,11 +66,12 @@ from `GET /models`, labelled with each model's context window.
 | --- | --- | --- |
 | Streaming chat | ✅ | SSE, `chat.completion.chunk` |
 | Function calling | ✅ | Full tool-call round trip, so Assist can control devices |
-| Vision | ✅ | Image attachments as data URIs |
+| Vision | ✅ | PNG/JPEG/GIF/WebP attachments as data URIs; kept across follow-up turns, newest 10 per request |
 | Reasoning trace | ✅ | Lumo's non-standard `reasoning` field maps to HA's thinking content |
 | Structured output | ✅ | `response_format: json_schema`, used by AI Task |
-| Image generation | ❌ | No image endpoint exists |
-| Web search / code interpreter | ❌ | Responses-API-only features, not available |
+| Image generation | ✅ | AI Task **Generate image** action via Lumo's `generate_image` server tool; streamed `lumo.image_data` PNG |
+| Web search | ✅ | Opt-in per agent: read-only `web_search`, `web_extract`, and `weather` server tools, run by Lumo itself |
+| Code interpreter | ❌ | Not available |
 | Embeddings, audio | ❌ | No endpoint |
 
 ### Adding a conversation agent
@@ -83,8 +85,19 @@ unticked leaves Lumo with read-only tools only: Home Assistant's own device cont
 scripts are withheld too (the **Control devices** switch in the agent's settings). Tick **Customize everything**
 for the full settings, prefilled; **Reconfigure** always opens them.
 
+Both the quick form and the full settings offer **Lumo server tools**: **Search the web**
+(`web_search`), **Read web pages** (`web_extract`), and **Weather** (`weather`). None are enabled
+by default. These read-only tools run inside Lumo itself; Home Assistant shows their progress in
+the thinking trace. A custom function with the same name disables that server tool and logs a warning.
+
 Give Lumo its own read-only Node-RED user. The login is stored in the agent's function YAML, in
 Home Assistant's `.storage`, like every other function credential.
+
+Configuration access is read-only: `add_automation` has been removed, and no built-in tool writes
+automations or configuration. With **Control devices** off, all offered tools are read-only.
+`get_device_info` lists only devices with at least one exposed entity and only their exposed entities.
+Node-RED flow dumps recursively redact credential-like fields and strip URL userinfo. Tool results
+are no longer logged at INFO, and SQLite queries return at most 500 rows.
 
 Installation-wide native tools (**Read Home Assistant logs**, `read_config`, `render_template`,
 and `get_traces`) require a signed-in administrator. Ordinary users and
@@ -147,8 +160,9 @@ URL would 404 every single request. The whole entity layer was ported to `chat/c
   roughly 20 requests per window, which is tight for an always-on Assist pipeline. The integration
   logs it and warns when the applied tier is nearly spent. Authenticated responses omit the field
   entirely, so with a valid key this logging stays quiet.
-- Removed — Azure support, DALL-E `generate_image`, `query_image`, web search, code interpreter, and
-  the `o*`/`gpt-5`-specific option branching. All of it targets endpoints Lumo does not serve.
+- Removed — Azure support, DALL-E `generate_image`, `query_image`, Responses API web search and code
+  interpreter, and the `o*`/`gpt-5`-specific option branching. Lumo's own server tools now provide
+  image generation and web search.
 - `manifest.json` — `openai>=2.45.0,<4`, allowing supported Home Assistant releases to apply
   their own SDK constraints. Tests install component requirements under the installed core's constraints.
 - Defaults — `lumo-max`, temperature `0.3` (the documented API default; deterministic suits device
@@ -156,11 +170,11 @@ URL would 404 every single request. The whole entity layer was ported to `chat/c
   sentence. Setup's credential probe still uses `lumo-lite`, since checking a key should not spend
   from the `max` allowance.
 
-Retained from OmniConv unchanged: the YAML function/tool system (`native`, `script`, `template`,
+Retained from OmniConv, with safety fixes: the YAML function/tool system (`native`, `script`, `template`,
 `rest`, `scrape`, `composite`, `sqlite` executors), the cached exposed-entities prompt, and the
 subentry-based conversation/AI-task configuration model.
 
-## Known quirks of the pre-GA API
+## Known quirks
 
 - An **unknown model id is silently downgraded** to `lumo-lite` rather than rejected. A typo in the
   model field costs you quality with no error — hence the live-fetched dropdown.
@@ -175,6 +189,11 @@ subentry-based conversation/AI-task configuration model.
   does not. Unknown parameters are ignored rather than rejected, so an out-of-range value is
   harmless rather than a 400.
 - Attachments are images only. There is no document/file content part on `chat/completions`.
+- Server tool calls and results are shown as progress but are not replayed into later turns.
+  This is a known gap against [Lumo's docs](https://developer.proton.me/lumo-api/guides/server-side-tools),
+  which suggest resending them when continuing a conversation.
+- Proton documents `lumo.image_data` as base64 PNG, but not its payload field names, so image
+  parsing is defensive and rejects missing or invalid PNG data.
 
 ## Examples
 
@@ -197,6 +216,8 @@ node --test tests/frontend/*.test.cjs
 
 Run against real Home Assistant, no async plugin, no config entry — see [tests/](tests/) for why the
 second install step is needed and what is covered.
+The requirement collector also seeds `ai_task`, `camera`, and `stream`, including their `numpy`,
+`PyTurboJPEG`, and `av` requirements.
 
 CI checks the minimum HA 2026.8.0, the latest 2026.10 and 2026.11 patches, and the latest
 stable core. It runs on changes and weekly. The frontend checks use Node 22+ and no extra packages.

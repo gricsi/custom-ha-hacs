@@ -45,9 +45,9 @@ Read-only, and needs no code: it is a `template` function.
     value_template: |-
       {%- for t in targets | default([], true) %}
       {%- set d = device_id(t) %}
-      {%- if d %}
       {%- set ns = namespace(entities={}) %}
-      {%- for e in device_entities(d) if e in exposed_entity_ids %}{% set ns.entities = dict(ns.entities, **{e: states(e)}) %}{% endfor %}
+      {%- for e in (device_entities(d) if d else []) if e in exposed_entity_ids %}{% set ns.entities = dict(ns.entities, **{e: states(e)}) %}{% endfor %}
+      {%- if ns.entities %}
       {{ t }}: {{ {
           'device': device_attr(d, 'name_by_user') or device_attr(d, 'name'),
           'manufacturer': device_attr(d, 'manufacturer'),
@@ -61,7 +61,7 @@ Read-only, and needs no code: it is a `template` function.
           'area': area_name(d),
           'entities': ns.entities,
         } | tojson }}
-      {%- elif '.' in t and states[t] %}
+      {%- elif '.' in t and states[t] and not d %}
       {{ t }}: not part of a device
       {%- else %}
       {{ t }}: no device or entity by that name
@@ -87,6 +87,7 @@ sun.sun: not part of a device
 ## Notes
 
 - **Only exposed entities are listed.** The template gets the ids of the entities exposed to Assist
-  as `exposed_entity_ids` and leaves the rest of the device's entities out. The device details
-  themselves (maker, model, configuration URL, MAC address) are still read for any device.
+  as `exposed_entity_ids` and leaves the rest of the device's entities out. A device with no
+  exposed entity is answered as if it did not exist, so its details (maker, model, configuration
+  URL, MAC address) are not sent either.
 - The integration is read off the device's identifiers, the first one if it has several.

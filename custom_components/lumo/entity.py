@@ -626,7 +626,13 @@ async def _attach_images(
     user_messages = [m for m in messages if m["role"] == "user"]
 
     def usable(content: conversation.UserContent) -> list[conversation.Attachment]:
-        return [a for a in content.attachments if content is latest or (_is_image(a) and a.path.exists())]
+        if content is latest:
+            # Validate all of them, not just the newest ones the limit keeps.
+            for a in content.attachments:
+                if not _is_image(a):
+                    raise HomeAssistantError(f"Lumo only accepts images as attachments; `{a.path}` is not an image")
+            return list(content.attachments)
+        return [a for a in content.attachments if _is_image(a) and a.path.exists()]
 
     budget = MAX_IMAGES_PER_REQUEST
     for content, message in zip(reversed(users), reversed(user_messages)):

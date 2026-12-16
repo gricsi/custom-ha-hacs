@@ -8,6 +8,7 @@ have not drifted from the documented examples they were copied from.
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -103,6 +104,9 @@ def test_node_red_node_dump_leaves_out_credential_like_fields() -> None:
         "id": "n1", "type": "http request", "z": "t1", "x": 1, "y": 2, "name": "Weather",
         "url": "http://example.com", "password": "p", "credentials": {"user": "u"}, "token": "t",
         "apiKey": "k", "secret": "s", "authType": "bearer", "headers": {"Authorization": "Bearer t"},
+        "broker": "mqtt://user:hunter2@nas:1883/x",
+        "env": [{"name": "HOST", "value": "nas"}, {"name": "KEY", "password": "p", "type": "str"}],
+        "options": {"retry": 3, "nested": {"token": "t", "ok": True}},
     }
 
     async def main() -> str:
@@ -113,8 +117,13 @@ def test_node_red_node_dump_leaves_out_credential_like_fields() -> None:
         finally:
             await hass.async_stop(force=True)
 
-    keys = {line.split(":", 1)[0] for line in asyncio.run(main()).splitlines() if line.strip()}
-    assert keys == {"id", "type", "z", "name", "url"}
+    lines = dict(line.split(": ", 1) for line in asyncio.run(main()).splitlines() if line.strip())
+    assert set(lines) == {"id", "type", "z", "name", "url", "broker", "env", "options"}
+    assert lines["name"] == "Weather"
+    assert lines["broker"] == "mqtt://nas:1883/x"
+    assert json.loads(lines["env"]) == [{"name": "HOST", "value": "nas"}, {"name": "KEY", "type": "str"}]
+    assert json.loads(lines["options"]) == {"retry": 3, "nested": {"ok": True}}
+    assert "hunter2" not in str(lines) and "Bearer" not in str(lines)
 
 
 def run_flow(user_input: dict | None, subentry_type: str = "conversation") -> dict:

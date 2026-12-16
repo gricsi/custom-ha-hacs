@@ -117,6 +117,14 @@ def test_entities_not_exposed_to_assist_are_left_out() -> None:
     assert info["entities"] == {"sensor.boiler_relay_temperature": "unavailable"}
 
 
+def test_a_device_without_an_exposed_entity_is_not_described() -> None:
+    result = device_info(["Boiler Relay", "sensor.boiler_relay_uptime"], exposed=())
+    assert result == {
+        "Boiler Relay": "no device or entity by that name",
+        "sensor.boiler_relay_uptime": "no device or entity by that name",
+    }
+
+
 def test_the_model_cannot_pass_its_own_exposed_list() -> None:
     async def main() -> str:
         hass = HomeAssistant(tempfile.mkdtemp())

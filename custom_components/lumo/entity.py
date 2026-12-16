@@ -548,6 +548,9 @@ class LumoBaseLLMEntity(Entity):
         chat_log: conversation.ChatLog,
         structure_name: str | None = None,
         structure: vol.Schema | None = None,
+        *,
+        tools: list[dict[str, Any]] | None = None,
+        stream_state: LumoStreamState | None = None,
     ) -> None:
         """Generate an answer for the chat log."""
         options = self.subentry.data
@@ -575,7 +578,7 @@ class LumoBaseLLMEntity(Entity):
 
         perf.checkpoint("Build model args")
 
-        if chat_log.llm_api:
+        if tools is None and chat_log.llm_api:
             # Schemas and serializers can change without a tool being renamed.
             # Formatting is cheap compared with the request and avoids stale schemas.
             self._cached_formatted_tools = [
@@ -596,6 +599,9 @@ class LumoBaseLLMEntity(Entity):
 
         if server_tools := [name for name in options.get(CONF_SERVER_TOOLS, []) if name in SERVER_TOOLS]:
             model_args.setdefault("tools", []).extend({"name": name} for name in server_tools)
+
+        if tools is not None:
+            model_args["tools"] = tools
 
         perf.checkpoint(f"Format tools ({len(model_args.get('tools', []))} tools)")
 
@@ -641,7 +647,7 @@ class LumoBaseLLMEntity(Entity):
                         [
                             content
                             async for content in chat_log.async_add_delta_content_stream(
-                                self.entity_id, _transform_stream(chat_log, stream, self.entry.entry_id)
+                                self.entity_id, _transform_stream(chat_log, stream, self.entry.entry_id, stream_state)
                             )
                         ]
                     )
@@ -671,7 +677,7 @@ class LumoBaseLLMEntity(Entity):
             try:
                 stream = await client.chat.completions.create(**final_args)
                 async for _content in chat_log.async_add_delta_content_stream(
-                    self.entity_id, _transform_stream(chat_log, stream, self.entry.entry_id)
+                    self.entity_id, _transform_stream(chat_log, stream, self.entry.entry_id, stream_state)
                 ):
                     pass
             except openai.OpenAIError as err:

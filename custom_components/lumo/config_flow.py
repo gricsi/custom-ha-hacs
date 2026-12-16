@@ -58,6 +58,7 @@ from .const import (
     CONF_MAX_TOKENS,
     CONF_PERFORMANCE_TRACING,
     CONF_PROMPT,
+    CONF_SERVER_TOOLS,
     CONF_REASONING_EFFORT,
     CONF_RECOMMENDED,
     CONF_SKIP_AUTHENTICATION,
@@ -82,6 +83,7 @@ from .const import (
     RECOMMENDED_REASONING_EFFORT,
     RECOMMENDED_TEMPERATURE,
     RECOMMENDED_TOP_P,
+    SERVER_TOOLS,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -238,6 +240,7 @@ class LumoConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 KEPT_WHEN_RECOMMENDED = (
+    CONF_SERVER_TOOLS,
     CONF_DEVICE_CONTROL,
     CONF_FUNCTIONS,
     CONF_REMEMBER_HISTORY,
@@ -448,6 +451,9 @@ class LumoSubentryFlowHandler(ConfigSubentryFlow):
         if self._subentry_type == "conversation":
             step_schema.update(
                 {
+                    vol.Optional(CONF_SERVER_TOOLS, default=[]): SelectSelector(
+                        SelectSelectorConfig(options=SERVER_TOOLS, multiple=True, translation_key=CONF_SERVER_TOOLS)
+                    ),
                     vol.Optional(CONF_FUNCTIONS, default=DEFAULT_CONF_FUNCTIONS_STR): TemplateSelector(),
                     vol.Optional(CONF_DEVICE_CONTROL, default=True): BooleanSelector(),
                     vol.Optional(CONF_REMEMBER_HISTORY, default=True): BooleanSelector(),

@@ -124,6 +124,7 @@
         "model": {
           "title": "Functions and context",
           "data": {
+            "server_tools": "Lumo server tools",
             "functions": "Functions",
             "context_threshold": "Context threshold",
             "context_truncate_strategy": "Context truncation strategy when exceeding threshold",
@@ -131,6 +132,7 @@
             "device_control": "Control devices"
           },
           "data_description": {
+            "server_tools": "Optional read-only tools run by Lumo: web search, page extraction and weather. None are enabled by default.",
             "functions": "Tools the model may call, in OmniConv's YAML function format.",
             "context_threshold": "Maximum number of tokens to keep in the conversation history before shortening it.",
             "context_truncate_strategy": "Method used to shorten conversation history when it exceeds the threshold.",
@@ -177,6 +179,13 @@
     }
   },
   "selector": {
+    "server_tools": {
+      "options": {
+        "web_search": "Search the web",
+        "web_extract": "Read web pages",
+        "weather": "Weather"
+      }
+    },
     "reasoning_effort": {
       "options": {
         "none": "None",

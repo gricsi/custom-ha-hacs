@@ -24,6 +24,9 @@ CONF_FILENAMES = "filenames"
 CONF_MAX_TOKENS = "max_tokens"
 CONF_PROMPT = "prompt"
 CONF_ENTITIES_PROMPT = "entities_prompt"
+CONF_SERVER_TOOLS = "server_tools"
+SERVER_TOOLS = ["web_search", "web_extract", "weather"]
+
 CONF_REASONING_EFFORT = "reasoning_effort"
 CONF_RECOMMENDED = "recommended"
 CONF_TEMPERATURE = "temperature"

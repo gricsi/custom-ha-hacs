@@ -58,6 +58,7 @@ from .const import (
     CONF_MAX_TOKENS,
     CONF_PERFORMANCE_TRACING,
     CONF_PROMPT,
+    CONF_SERVER_TOOLS,
     CONF_REASONING_EFFORT,
     CONF_RECOMMENDED,
     CONF_SKIP_AUTHENTICATION,
@@ -82,6 +83,7 @@ from .const import (
     RECOMMENDED_REASONING_EFFORT,
     RECOMMENDED_TEMPERATURE,
     RECOMMENDED_TOP_P,
+    SERVER_TOOLS,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -238,6 +240,7 @@ class LumoConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 KEPT_WHEN_RECOMMENDED = (
+    CONF_SERVER_TOOLS,
     CONF_DEVICE_CONTROL,
     CONF_FUNCTIONS,
     CONF_REMEMBER_HISTORY,
@@ -295,6 +298,7 @@ class LumoSubentryFlowHandler(ConfigSubentryFlow):
         if user_input is not None:
             try:
                 self.options = quick_setup_options(user_input)
+                self.options[CONF_SERVER_TOOLS] = user_input.get(CONF_SERVER_TOOLS, [])
             except ValueError as err:
                 errors[str(err)] = f"{err}_required"
             else:
@@ -314,6 +318,14 @@ class LumoSubentryFlowHandler(ConfigSubentryFlow):
                             SelectSelectorConfig(
                                 options=list(TOOL_PRESETS),
                                 translation_key=CONF_TOOLS,
+                                multiple=True,
+                                mode=SelectSelectorMode.LIST,
+                            )
+                        ),
+                        vol.Optional(CONF_SERVER_TOOLS, default=[]): SelectSelector(
+                            SelectSelectorConfig(
+                                options=SERVER_TOOLS,
+                                translation_key=CONF_SERVER_TOOLS,
                                 multiple=True,
                                 mode=SelectSelectorMode.LIST,
                             )
@@ -448,6 +460,9 @@ class LumoSubentryFlowHandler(ConfigSubentryFlow):
         if self._subentry_type == "conversation":
             step_schema.update(
                 {
+                    vol.Optional(CONF_SERVER_TOOLS, default=[]): SelectSelector(
+                        SelectSelectorConfig(options=SERVER_TOOLS, multiple=True, translation_key=CONF_SERVER_TOOLS)
+                    ),
                     vol.Optional(CONF_FUNCTIONS, default=DEFAULT_CONF_FUNCTIONS_STR): TemplateSelector(),
                     vol.Optional(CONF_DEVICE_CONTROL, default=True): BooleanSelector(),
                     vol.Optional(CONF_REMEMBER_HISTORY, default=True): BooleanSelector(),

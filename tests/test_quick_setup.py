@@ -162,6 +162,7 @@ def test_a_new_agent_starts_with_the_short_form() -> None:
     assert fields == {
         "name",
         CONF_TOOLS,
+        "server_tools",
         CONF_NODE_RED_URL,
         CONF_NODE_RED_USERNAME,
         CONF_NODE_RED_PASSWORD,
@@ -174,6 +175,25 @@ def test_submitting_the_short_form_creates_the_agent() -> None:
     assert (result["type"], result["title"]) == ("create_entry", "Lumo voice")
     assert set(functions(result["data"])) == {"execute_services", "read_logs"}
     assert not {CONF_NODE_RED_URL, CONF_NODE_RED_PASSWORD, "customize", "name"} & set(result["data"])
+    assert result["data"]["server_tools"] == []
+
+
+@pytest.mark.parametrize("customize", [False, True])
+def test_short_form_preserves_selected_server_tools(customize):
+    result = run_flow({"name": "Lumo", CONF_TOOLS: [], "server_tools": ["weather"], "customize": customize})
+    assert result["options"]["server_tools"] == ["weather"]
+    if not customize:
+        assert result["data"]["server_tools"] == ["weather"]
+
+
+def test_short_form_offers_read_only_server_tools():
+    result = run_flow(None)
+    schema = result["data_schema"].schema
+    key = next(k for k in schema if str(k) == "server_tools")
+    assert key.default() == []
+    assert schema[key].config["options"] == ["web_search", "web_extract", "weather"]
+    assert schema[key].config["multiple"] is True
+    assert schema[key].config["mode"] == "list"
 
 
 def test_node_red_without_a_url_shows_an_error() -> None:

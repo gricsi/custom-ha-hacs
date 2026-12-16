@@ -59,7 +59,7 @@ validates the port, the protocol, the credentials and the API in a single step.
       {%- set want = (tab | default('', true)) | trim | lower %}
       {%- set one = (node | default('', true)) | trim %}
       {%- if one != '' %}
-      {% for n in nodes if n.id == one %}{% for k, v in n.items() if k not in ('x','y','info') %}{{ k }}: {{ v }}
+      {% for n in nodes if n.id == one %}{% for k, v in n.items() if k not in ('x','y','info') and k is not search('cred|pass|token|key|secret|auth|header', ignorecase=True) %}{{ k }}: {{ v }}
       {% endfor %}{% endfor %}
       {%- elif want == '' %}
       {% for n in nodes if n.get('type') == 'tab' %}{{ n.get('label', '') | trim }}
@@ -127,6 +127,10 @@ not care about newlines.
 - **Port 1880 is a host port.** The add-on declares `ports: 80/tcp: 1880` and runs with
   `host_network: true`, so nginx listens on the host's 1880 while the container-internal port is 80.
   Address the HA host's IP; a container hostname will not resolve.
+- **Credential-like fields are left out.** A `node` dump skips every field whose name contains
+  `cred`, `pass`, `token`, `key`, `secret`, `auth` or `header`. Node-RED keeps declared credentials
+  out of `GET /flows` already, but a secret typed into a plain property would otherwise reach Lumo.
+  Function code is still sent in full, so keep secrets out of it.
 - **Read-only.** There is no write counterpart, and adding one would be unwise: the Node-RED admin
   API's `POST /flows` replaces the whole workspace in one shot. The agent hands you corrected
   config; you edit in the Node-RED editor.

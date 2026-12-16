@@ -42,7 +42,9 @@ Read-only, and needs no code: it is a `template` function.
       {%- for e in entity_ids | default([], true) %}
       {%- set s = states[e] if '.' in e else none %}
       {%- if s %}
-      {{ e }}: {{ {'state': s.state, 'attributes': s.attributes,
+      {%- set ns = namespace(attributes={}) %}
+      {%- for k, v in s.attributes.items() if k not in ('access_token', 'entity_picture') %}{% set ns.attributes = dict(ns.attributes, **{k: v}) %}{% endfor %}
+      {{ e }}: {{ {'state': s.state, 'attributes': ns.attributes,
                    'last_changed': s.last_changed.isoformat(),
                    'last_updated': s.last_updated.isoformat()} | tojson }}
       {%- else %}
@@ -71,7 +73,7 @@ sensor.typo: not found
 
 - **It ignores exposure.** A template can read every state in Home Assistant, so this function
   can too — that reach is why it is useful for debugging. Do not add it if some entity holds
-  something you would not send to Lumo. Camera entities, for example, carry an `access_token`
-  attribute.
+  something you would not send to Lumo. It does leave out `access_token` and `entity_picture`,
+  the attributes that carry a camera's or media player's access token.
 - For anything more than reading states — computing a value, checking what a template helper
   would produce — use [render_template](../render_template/).

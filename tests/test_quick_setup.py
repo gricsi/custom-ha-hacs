@@ -92,6 +92,31 @@ def test_presets_match_the_documented_examples(name: str) -> None:
     }
 
 
+def test_node_red_node_dump_leaves_out_credential_like_fields() -> None:
+    import asyncio
+    import tempfile
+
+    from homeassistant.core import HomeAssistant
+    from homeassistant.helpers.template import Template
+
+    node = {
+        "id": "n1", "type": "http request", "z": "t1", "x": 1, "y": 2, "name": "Weather",
+        "url": "http://example.com", "password": "p", "credentials": {"user": "u"}, "token": "t",
+        "apiKey": "k", "secret": "s", "authType": "bearer", "headers": {"Authorization": "Bearer t"},
+    }
+
+    async def main() -> str:
+        hass = HomeAssistant(tempfile.mkdtemp())
+        try:
+            template = Template(TOOL_PRESETS["node_red_flows"]["function"]["value_template"], hass)
+            return template.async_render({"value_json": [node], "node": "n1"}, parse_result=False)
+        finally:
+            await hass.async_stop(force=True)
+
+    keys = {line.split(":", 1)[0] for line in asyncio.run(main()).splitlines() if line.strip()}
+    assert keys == {"id", "type", "z", "name", "url"}
+
+
 def run_flow(user_input: dict | None, subentry_type: str = "conversation") -> dict:
     """Drive LumoSubentryFlowHandler.async_step_user on a bare HomeAssistant."""
     import asyncio

@@ -2,7 +2,7 @@
 
 Lets the agent read what a device's page in Home Assistant shows: the maker and model, firmware
 and hardware version, which integration it belongs to, its configuration URL and MAC address, its
-area, and every entity on it with its current state.
+area, and every entity on it that is exposed to Assist, with its current state.
 
 Entity names and states are not enough to troubleshoot hardware. Asked why a device went offline,
 an agent that sees only those guesses at what the device is — its power supply, its radio, how it
@@ -28,7 +28,7 @@ Read-only, and needs no code: it is a `template` function.
       Read the details of the device behind an entity, or of a device by its name - what the
       device page in Home Assistant shows: manufacturer, model, firmware and hardware version,
       integration, configuration URL (its own web page), MAC address, area, and every entity on
-      the device with its state. Use before troubleshooting or explaining any hardware - why a
+      the device that is exposed to you, with its state. Use before troubleshooting or explaining any hardware - why a
       device is offline, how to restart or power it, what it is - instead of guessing what it is.
       Pass entity ids or device names; several at once is fine.
     parameters:
@@ -47,7 +47,7 @@ Read-only, and needs no code: it is a `template` function.
       {%- set d = device_id(t) %}
       {%- if d %}
       {%- set ns = namespace(entities={}) %}
-      {%- for e in device_entities(d) %}{% set ns.entities = dict(ns.entities, **{e: states(e)}) %}{% endfor %}
+      {%- for e in device_entities(d) if e in exposed_entity_ids %}{% set ns.entities = dict(ns.entities, **{e: states(e)}) %}{% endfor %}
       {{ t }}: {{ {
           'device': device_attr(d, 'name_by_user') or device_attr(d, 'name'),
           'manufacturer': device_attr(d, 'manufacturer'),
@@ -86,7 +86,7 @@ sun.sun: not part of a device
 
 ## Notes
 
-- **It ignores exposure**, like [get_entity_state](../get_entity_state/): a template can read any
-  device, and every entity on it. Do not add it if a device holds something you would not send to
-  Lumo.
+- **Only exposed entities are listed.** The template gets the ids of the entities exposed to Assist
+  as `exposed_entity_ids` and leaves the rest of the device's entities out. The device details
+  themselves (maker, model, configuration URL, MAC address) are still read for any device.
 - The integration is read off the device's identifiers, the first one if it has several.

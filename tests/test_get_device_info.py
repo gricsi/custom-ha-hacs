@@ -32,7 +32,10 @@ def example() -> dict[str, Any]:
     return yaml.safe_load(re.search(r"```yaml\n(.*?)```", README.read_text(), re.S).group(1))[0]
 
 
-def device_info(targets: list[str]) -> dict[str, Any]:
+BOTH = ("sensor.boiler_relay_temperature", "sensor.boiler_relay_uptime")
+
+
+def device_info(targets: list[str], exposed: tuple[str, ...] = BOTH) -> dict[str, Any]:
     """Render the function for `targets` against a home with one relay in the utility room."""
 
     async def main() -> str:
@@ -84,7 +87,7 @@ def device_info(targets: list[str]) -> dict[str, Any]:
 
             function = example()["function"]
             executor = get_function_executor(function["type"])
-            return await executor.execute(hass, executor.to_arguments(function), {"targets": targets}, None, [])
+            return await executor.execute(hass, executor.to_arguments(function), {"targets": targets}, None, [{"entity_id": e} for e in exposed])
         finally:
             await hass.async_stop(force=True)
 
@@ -107,6 +110,25 @@ def test_an_entity_leads_to_its_device_and_hardware() -> None:
         "area": "Utility room",
         "entities": {"sensor.boiler_relay_temperature": "unavailable", "sensor.boiler_relay_uptime": "unavailable"},
     }
+
+
+def test_entities_not_exposed_to_assist_are_left_out() -> None:
+    info = json.loads(device_info(["Boiler Relay"], exposed=("sensor.boiler_relay_temperature",))["Boiler Relay"])
+    assert info["entities"] == {"sensor.boiler_relay_temperature": "unavailable"}
+
+
+def test_the_model_cannot_pass_its_own_exposed_list() -> None:
+    async def main() -> str:
+        hass = HomeAssistant(tempfile.mkdtemp())
+        try:
+            hass.states.async_set("sensor.secret", "42")
+            executor = get_function_executor("template")
+            function = executor.to_arguments({"type": "template", "value_template": "{{ exposed_entity_ids }}"})
+            return await executor.execute(hass, function, {"exposed_entity_ids": ["sensor.secret"]}, None, [])
+        finally:
+            await hass.async_stop(force=True)
+
+    assert asyncio.run(main()) == "[]"
 
 
 def test_a_device_can_be_named_directly() -> None:

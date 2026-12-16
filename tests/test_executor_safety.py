@@ -14,11 +14,12 @@ from types import SimpleNamespace
 import pytest
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.helpers import llm
+from homeassistant.helpers.template import Template
 
 import custom_components.lumo.helpers as helpers
 from custom_components.lumo.api import FlexAssistAPI
 from custom_components.lumo.conversation import CustomFunctionTool
-from custom_components.lumo.exceptions import NativeNotFound
+from custom_components.lumo.exceptions import ConfigFileNotReadable, NativeNotFound
 from custom_components.lumo.helpers import MAX_SQLITE_ROWS, NativeFunctionExecutor, SqliteFunctionExecutor
 
 
@@ -61,6 +62,30 @@ def test_rest_calls_render_their_own_arguments_without_mutating_the_config(monke
     assert [c["resource"] for c in rendered] == ["https://example.com/bern", "https://example.com/geneva"]
     assert [c["payload"] for c in rendered] == ['{"q": "bern"}', '{"q": "geneva"}']
     assert function == original
+
+
+def test_rest_copy_is_deep_enough_for_nested_and_template_values(monkeypatch):
+    rendered = []
+    monkeypatch.setattr(helpers.rest, "create_rest_data_from_config", lambda hass, config: rendered.append(config))
+
+    async def body(hass):
+        resource = Template("https://example.com/{{ city }}", hass)
+        headers = {"X-City": Template("{{ city }}", hass)}
+        params = {"q": "fixed"}
+        function = {"resource_template": resource, "headers": headers, "params": params}
+        for city in ("bern", "geneva"):
+            helpers._get_rest_data(hass, function, {"city": city})
+            # A consumer that edits what it was handed must not reach the cached config.
+            rendered[-1]["headers"]["X-City"] = city
+            rendered[-1]["params"]["q"] = city
+        assert function == {"resource_template": resource, "headers": headers, "params": params}
+        assert headers["X-City"] is not None and headers["X-City"].template == "{{ city }}"
+        assert params == {"q": "fixed"}
+        assert rendered[0]["headers"] is not rendered[1]["headers"]
+        assert rendered[0]["params"] is not rendered[1]["params"]
+
+    run(body)
+    assert [c["resource"] for c in rendered] == ["https://example.com/bern", "https://example.com/geneva"]
 
 
 @pytest.fixture
@@ -114,6 +139,58 @@ def test_sqlite_single(database, where, expected):
 def test_sqlite_is_read_only(database):
     with pytest.raises(sqlite3.OperationalError):
         sqlite_call({"db_url": database, "query": "DELETE FROM t"})
+
+
+@pytest.mark.parametrize("query", ["SELECT n FROM t", "DELETE FROM t"])
+def test_sqlite_connection_is_closed(database, monkeypatch, query):
+    connections = []
+    connect = sqlite3.connect
+
+    def tracking_connect(*args, **kwargs):
+        connections.append(connect(*args, **kwargs))
+        return connections[-1]
+
+    monkeypatch.setattr(helpers.sqlite3, "connect", tracking_connect)
+    try:
+        sqlite_call({"db_url": database, "query": query})
+    except sqlite3.OperationalError:
+        pass
+    assert len(connections) == 1
+    with pytest.raises(sqlite3.ProgrammingError):
+        connections[0].execute("SELECT 1")
+
+
+def read_config(tmp_path, monkeypatch, filename="automations.yaml"):
+    threads = []
+    realpath = helpers.os.path.realpath
+
+    def spy(path):
+        threads.append(threading.current_thread())
+        return realpath(path)
+
+    monkeypatch.setattr(helpers.os.path, "realpath", spy)
+
+    async def body(hass):
+        hass.config.config_dir = str(tmp_path)
+        return await NativeFunctionExecutor().read_config(hass, {}, {"filename": filename}, None, [])
+
+    try:
+        return run(body)
+    finally:
+        assert threads and all(t is not threading.main_thread() for t in threads)
+
+
+def test_read_config_validates_and_reads_off_the_loop(tmp_path, monkeypatch):
+    (tmp_path / "automations.yaml").write_text("- alias: test\n")
+    result = read_config(tmp_path, monkeypatch)
+    assert result["exists"] and result["content"] == "- alias: test\n"
+
+
+def test_read_config_rejects_a_symlink_off_the_loop(tmp_path, monkeypatch):
+    (tmp_path / "secrets.yaml").write_text("token: x\n")
+    (tmp_path / "automations.yaml").symlink_to(tmp_path / "secrets.yaml")
+    with pytest.raises(ConfigFileNotReadable):
+        read_config(tmp_path, monkeypatch)
 
 
 def test_entities_cache_empties_when_nothing_is_exposed(monkeypatch):

@@ -2,6 +2,7 @@ import logging
 import os
 import sqlite3
 from abc import ABC, abstractmethod
+from contextlib import closing
 from datetime import datetime, timedelta
 from typing import Any
 from urllib import parse
@@ -224,7 +225,7 @@ def _iso_to_local(value: Any) -> Any:
 
 def _get_rest_data(hass, rest_config, arguments):
     # Render into a copy: the caller's dict is the cached function config shared by every call.
-    rest_config = dict(rest_config)
+    rest_config = {key: dict(value) if isinstance(value, dict) else value for key, value in rest_config.items()}
     rest_config.setdefault(CONF_METHOD, rest.const.DEFAULT_METHOD)
     rest_config.setdefault(CONF_VERIFY_SSL, rest.const.DEFAULT_VERIFY_SSL)
     rest_config.setdefault(CONF_TIMEOUT, rest.data.DEFAULT_TIMEOUT)
@@ -396,18 +397,17 @@ class NativeFunctionExecutor(FunctionExecutor):
         if filename not in READABLE_CONFIG_FILES:
             raise ConfigFileNotReadable(filename, list(READABLE_CONFIG_FILES))
 
-        config_dir = os.path.realpath(hass.config.config_dir)
-        path = os.path.join(config_dir, filename)
+        return await hass.async_add_executor_job(self._read_config_file, hass.config.config_dir, filename)
+
+    def _read_config_file(self, config_dir: str, filename: str) -> dict[str, Any]:
+        """Read an allowlisted config file. Runs in the executor, since this blocks."""
+        path = os.path.join(os.path.realpath(config_dir), filename)
 
         # An allowlisted name can still be a symlink aimed at secrets.yaml or somewhere outside the
         # config directory, so require it to resolve to itself rather than merely land in-tree.
         if os.path.realpath(path) != path:
             raise ConfigFileNotReadable(filename, list(READABLE_CONFIG_FILES))
 
-        return await hass.async_add_executor_job(self._read_config_file, path, filename)
-
-    def _read_config_file(self, path: str, filename: str) -> dict[str, Any]:
-        """Read an allowlisted config file. Runs in the executor, since this blocks."""
         if not os.path.isfile(path):
             return {
                 "filename": filename,
@@ -1229,7 +1229,8 @@ class SqliteFunctionExecutor(FunctionExecutor):
 
 def _run_sqlite_query(db_url: str, query: str, single: bool):
     """Run a read-only query off the event loop, capping the rows returned."""
-    with sqlite3.connect(db_url, uri=True) as conn:
+    # The connection's own context manager only commits or rolls back; closing() releases it.
+    with closing(sqlite3.connect(db_url, uri=True)) as conn:
         cursor = conn.cursor().execute(query)
         names = [description[0] for description in cursor.description]
 

@@ -149,6 +149,12 @@ def test_unknown_targets_and_deviceless_entities_say_so() -> None:
     assert result["Nonexistent"] == "no device or entity by that name"
 
 
+def test_malformed_targets_are_answered_rather_than_failing_the_call() -> None:
+    result = device_info([".", "sensor.", "Sensor.Boiler", "sensor.boiler_relay_uptime"])
+    assert result["."] == result["sensor."] == result["Sensor.Boiler"] == "no device or entity by that name"
+    assert "Shelly Plus 1" in result["sensor.boiler_relay_uptime"]
+
+
 def test_it_declares_itself_read_only() -> None:
     assert example()["spec"]["annotations"] == {
         "read_only": True,

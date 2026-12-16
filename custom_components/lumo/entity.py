@@ -322,6 +322,7 @@ class LumoStreamState:
     """Optional image-event collector for consumers that can render images."""
 
     image_data: list[dict[str, Any]] = field(default_factory=list)
+    image_handler: Callable[[dict[str, Any]], None] | None = None
 
 
 def _server_tool_progress(event: str, data: dict[str, Any], calls: dict[str, str]) -> str:
@@ -354,6 +355,8 @@ async def _transform_stream(
     stream: AsyncStream[ChatCompletionChunk],
     entry_id: str,
     state: LumoStreamState | None = None,
+    *,
+    allow_client_tools: bool = True,
 ) -> AsyncGenerator[conversation.AssistantContentDeltaDict | conversation.ToolResultContentDeltaDict]:
     """Transform a Lumo chat-completions delta stream into HA format."""
     # index -> partial tool call. Lumo currently emits a complete tool call in a
@@ -411,7 +414,10 @@ async def _transform_stream(
                     started = True
                 yield {"thinking_content": _server_tool_progress(event, data, server_calls)}
             elif event == "lumo.image_data" and state is not None:
-                state.image_data.append(data)
+                if state.image_handler is not None:
+                    state.image_handler(data)
+                else:
+                    state.image_data.append(data)
             continue
 
         LOGGER.debug("Received chunk: %s", chunk)
@@ -453,6 +459,8 @@ async def _transform_stream(
                 yield {"content": delta.content}
 
             for tool_call in delta.tool_calls or []:
+                if not allow_client_tools:
+                    continue
                 slot = pending_tool_calls.setdefault(tool_call.index, {"id": "", "name": "", "arguments": ""})
                 if tool_call.id:
                     slot["id"] = tool_call.id
@@ -551,6 +559,7 @@ class LumoBaseLLMEntity(Entity):
         *,
         tools: list[dict[str, Any]] | None = None,
         stream_state: LumoStreamState | None = None,
+        single_request: bool = False,
     ) -> None:
         """Generate an answer for the chat log."""
         options = self.subentry.data
@@ -647,7 +656,11 @@ class LumoBaseLLMEntity(Entity):
                         [
                             content
                             async for content in chat_log.async_add_delta_content_stream(
-                                self.entity_id, _transform_stream(chat_log, stream, self.entry.entry_id, stream_state)
+                                self.entity_id,
+                                _transform_stream(
+                                    chat_log, stream, self.entry.entry_id, stream_state,
+                                    allow_client_tools=not single_request,
+                                ),
                             )
                         ]
                     )
@@ -657,11 +670,11 @@ class LumoBaseLLMEntity(Entity):
             except openai.OpenAIError as err:
                 raise self._lumo_error(err) from err
 
-            if not chat_log.unresponded_tool_results:
+            if single_request or not chat_log.unresponded_tool_results:
                 perf.checkpoint("No more tool calls, conversation complete")
                 break
 
-        if chat_log.unresponded_tool_results:
+        if not single_request and chat_log.unresponded_tool_results:
             # The loop ran out of iterations with a tool result as the last entry.
             # Home Assistant requires the log to end on assistant content and
             # otherwise fails the turn with "Last content in chat log is not an

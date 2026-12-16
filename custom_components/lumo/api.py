@@ -136,6 +136,9 @@ class FlexAssistAPI(API):
         ]
 
         if not exposed_states:
+            # Drop prompts rendered while entities were exposed, so none is sent any more.
+            async with self._cache_lock:
+                self._entities_cache.clear()
             return
 
         entity_registry = er.async_get(self.hass)

@@ -1,25 +1,25 @@
 # Reusing the upstream example library
 
-This fork kept OmniConv's function executor system unchanged, so **function specs written for
+This fork kept OmniConv's function executor system, so **most function specs written for
 [OmniConv](https://github.com/mLupine/OmniConv) and
 [extended_openai_conversation](https://github.com/jekalmin/extended_openai_conversation) work here
-verbatim**. That is roughly 22 more examples than this repo ships, for free.
+verbatim**. Ones that write configuration, such as `add_automation`, do not: tools stay read-only.
 
 Verified rather than assumed:
 
 - all seven executors are implemented — `native`, `script`, `template`, `rest`, `scrape`,
   `composite`, `sqlite`
 - every `native` function the upstream examples call exists here — `execute_service`,
-  `add_automation`, `get_history`, `get_energy`, `get_statistics`, `get_user_from_user_id`
+  `get_history`, `get_energy`, `get_statistics`, `get_user_from_user_id` — except
+  `add_automation`, which is removed because tools stay read-only
 
-Copy any of them into the **Functions** box exactly as written.
+Copy any of the read-only ones into the **Functions** box exactly as written.
 
-## Two that need an edit first
+## One that needs an edit first
 
 | Upstream example | Problem | Fix |
 | --- | --- | --- |
 | `function/camera_image_query` | Calls `omniconv.query_image`, a service this fork removed — Lumo has no separate image endpoint, and the action is redundant now that both models do vision | Replace the service call with `lumo.generate_content`, passing the snapshot path in `filenames`. Or use [`automation/doorbell_vision.yaml`](automation/doorbell_vision.yaml), which does the same thing via `ai_task.generate_data` |
-| `function/automation` | Listens for the `automation_registered_via_omniconv` event | Rename to `automation_registered_via_lumo` |
 
 ## Worth grabbing
 
@@ -33,7 +33,6 @@ Copy any of them into the **Functions** box exactly as written.
 | `energy` | Pairs well with [`automation/daily_digest.yaml`](automation/daily_digest.yaml) |
 | `area` / `attributes` | Cheap context helpers, similar in spirit to `home_inventory` |
 | `google_search` | Lumo has no web search of its own, so this is the way to get one |
-| `automation` | Lets the agent write automations. Powerful and worth thinking twice about |
 
 The `component_function/` set (`grocy`, `o365`, `17track`, `ytube_music_player`) is only useful if
 you run those integrations.

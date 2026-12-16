@@ -12,6 +12,7 @@ import base64
 import json
 import time
 from collections.abc import AsyncGenerator, Callable
+from dataclasses import dataclass, field
 from mimetypes import guess_file_type
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -29,7 +30,7 @@ from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers import llm
 from homeassistant.helpers.entity import Entity
 from homeassistant.util import slugify
-from openai._streaming import AsyncStream
+from openai._streaming import AsyncStream, ServerSentEvent
 from openai.types.chat import (
     ChatCompletionAssistantMessageParam,
     ChatCompletionChunk,
@@ -58,6 +59,7 @@ from .const import (
     CONF_MAX_TOKENS,
     CONF_PERFORMANCE_TRACING,
     CONF_REASONING_EFFORT,
+    CONF_SERVER_TOOLS,
     CONF_TEMPERATURE,
     CONF_TOP_P,
     DOMAIN,
@@ -69,6 +71,7 @@ from .const import (
     RECOMMENDED_REASONING_EFFORT,
     RECOMMENDED_TEMPERATURE,
     RECOMMENDED_TOP_P,
+    SERVER_TOOLS,
     DEFAULT_CONTEXT_THRESHOLD,
 )
 
@@ -78,6 +81,7 @@ if TYPE_CHECKING:
     from . import LumoConfigEntry
 
 MAX_TOOL_ITERATIONS = 10
+MAX_IMAGES_PER_REQUEST = 10  # Lumo's documented limit
 
 # Warn once the account is within this many requests of its per-window quota.
 # Lumo reports the remaining budget on every usage payload as
@@ -299,10 +303,67 @@ def _convert_content_to_messages(
     return messages
 
 
+class _LumoStream(AsyncStream[ChatCompletionChunk]):
+    """Preserve event names the SDK strips when yielding their payloads."""
+
+    async def _iter_events(self) -> AsyncGenerator[ServerSentEvent]:
+        async for event in super()._iter_events():
+            if event.event not in (None, "message", "chat.completion.chunk", "error") and not event.data.startswith(
+                "[DONE]"
+            ):
+                if event.event not in ("chat.tool_call", "chat.tool_result", "lumo.image_data"):
+                    continue
+                try:
+                    data = event.json()
+                except json.JSONDecodeError:
+                    if event.event in ("chat.tool_call", "chat.tool_result"):
+                        continue
+                    raise
+                yield ServerSentEvent(data=json.dumps({"event": event.event, "data": data}))
+            else:
+                yield event
+
+
+@dataclass
+class LumoStreamState:
+    """Optional image-event collector for consumers that can render images."""
+
+    image_data: list[dict[str, Any]] = field(default_factory=list)
+    image_handler: Callable[[dict[str, Any]], None] | None = None
+
+
+def _server_tool_progress(event: str, data: dict[str, Any], calls: dict[str, str]) -> str:
+    """Describe server execution without creating an HA tool call."""
+    function = data.get("function")
+    function = function if isinstance(function, dict) else data
+    name = function.get("name") or calls.get(str(data.get("id")), "tool")
+    name = name if isinstance(name, str) else "tool"
+    if event == "chat.tool_result":
+        calls.pop(str(data.get("id")), None)
+        return f"Finished {name.replace('_', ' ')}.\n"
+    calls[str(data.get("id"))] = name
+    label = {"web_search": "Searching the web", "web_extract": "Reading web page", "weather": "Checking weather"}.get(
+        name, f"Running {name.replace('_', ' ')}"
+    )
+    arguments = function.get("arguments", {})
+    if isinstance(arguments, str):
+        try:
+            arguments = json.loads(arguments)
+        except ValueError:
+            arguments = {}
+    detail = ""
+    if isinstance(arguments, dict):
+        detail = next((arguments[k] for k in ("query", "url", "location") if isinstance(arguments.get(k), str)), "")
+    return f"{label}{': ' + detail[:200] if detail else ''}\n"
+
+
 async def _transform_stream(
     chat_log: conversation.ChatLog,
     stream: AsyncStream[ChatCompletionChunk],
     entry_id: str,
+    state: LumoStreamState | None = None,
+    *,
+    allow_client_tools: bool = True,
 ) -> AsyncGenerator[conversation.AssistantContentDeltaDict | conversation.ToolResultContentDeltaDict]:
     """Transform a Lumo chat-completions delta stream into HA format."""
     # index -> partial tool call. Lumo currently emits a complete tool call in a
@@ -310,6 +371,11 @@ async def _transform_stream(
     # fragments across chunks, so accumulate either way.
     pending_tool_calls: dict[int, dict[str, str]] = {}
     started = False
+    server_calls: dict[str, str] = {}
+    if isinstance(stream, AsyncStream):
+        stream = _LumoStream(
+            cast_to=ChatCompletionChunk, response=stream.response, client=stream._client, options=stream._options
+        )
 
     # Tool calls whose arguments were not JSON, answered after the assistant message.
     rejected: list[conversation.ToolResultContentDeltaDict] = []
@@ -346,9 +412,28 @@ async def _transform_stream(
         return tool_inputs
 
     async for chunk in stream:
+        event = getattr(chunk, "event", None) or getattr(chunk, "object", None)
+        if event and event != "chat.completion.chunk":
+            data = getattr(chunk, "data", None)
+            if not isinstance(data, dict):
+                data = chunk.model_dump() if hasattr(chunk, "model_dump") else {}
+            if event in ("chat.tool_call", "chat.tool_result"):
+                # Known gap against Lumo's docs: server calls/results are progress only,
+                # not replayed in history.
+                if not started:
+                    yield {"role": "assistant"}
+                    started = True
+                yield {"thinking_content": _server_tool_progress(event, data, server_calls)}
+            elif event == "lumo.image_data" and state is not None:
+                if state.image_handler is not None:
+                    state.image_handler(data)
+                else:
+                    state.image_data.append(data)
+            continue
+
         LOGGER.debug("Received chunk: %s", chunk)
 
-        if chunk.usage is not None:
+        if getattr(chunk, "usage", None) is not None:
             chat_log.async_trace(
                 {
                     "stats": {
@@ -360,7 +445,7 @@ async def _transform_stream(
             _log_remaining_limits(chunk.usage)
             async_record_usage(chat_log.hass, entry_id, chunk.usage)
 
-        if not chunk.choices:
+        if not getattr(chunk, "choices", None):
             continue
 
         choice = chunk.choices[0]
@@ -385,6 +470,8 @@ async def _transform_stream(
                 yield {"content": delta.content}
 
             for tool_call in delta.tool_calls or []:
+                if not allow_client_tools:
+                    continue
                 slot = pending_tool_calls.setdefault(tool_call.index, {"id": "", "name": "", "arguments": ""})
                 if tool_call.id:
                     slot["id"] = tool_call.id
@@ -480,6 +567,10 @@ class LumoBaseLLMEntity(Entity):
         chat_log: conversation.ChatLog,
         structure_name: str | None = None,
         structure: vol.Schema | None = None,
+        *,
+        tools: list[dict[str, Any]] | None = None,
+        stream_state: LumoStreamState | None = None,
+        single_request: bool = False,
     ) -> None:
         """Generate an answer for the chat log."""
         options = self.subentry.data
@@ -507,7 +598,7 @@ class LumoBaseLLMEntity(Entity):
 
         perf.checkpoint("Build model args")
 
-        if chat_log.llm_api:
+        if tools is None and chat_log.llm_api:
             # Schemas and serializers can change without a tool being renamed.
             # Formatting is cheap compared with the request and avoids stale schemas.
             self._cached_formatted_tools = [
@@ -515,7 +606,7 @@ class LumoBaseLLMEntity(Entity):
             ]
 
             if self._cached_formatted_tools:
-                model_args["tools"] = self._cached_formatted_tools
+                model_args["tools"] = list(self._cached_formatted_tools)
             else:
                 # Core builds Assist's control tools from the set of exposed
                 # domains, so with nothing exposed the model is handed no tools
@@ -526,22 +617,22 @@ class LumoBaseLLMEntity(Entity):
                     "anything. Expose entities under Settings > Voice assistants > Expose."
                 )
 
+        function_names = {tool["function"]["name"] for tool in model_args.get("tools", [])}
+        for name in options.get(CONF_SERVER_TOOLS, []):
+            if name not in SERVER_TOOLS:
+                continue
+            if name in function_names:
+                LOGGER.warning("Lumo server tool '%s' was omitted because a custom function has the same name", name)
+                continue
+            model_args.setdefault("tools", []).append({"name": name})
+
+        if tools is not None:
+            model_args["tools"] = tools
+
         perf.checkpoint(f"Format tools ({len(model_args.get('tools', []))} tools)")
 
-        last_content = chat_log.content[-1]
-
-        if last_content.role == "user" and last_content.attachments:
-            files = await async_prepare_files_for_prompt(
-                self.hass,
-                [(a.path, a.mime_type) for a in last_content.attachments],
-            )
-            perf.checkpoint(f"Process attachments ({len(files)} files)")
-            last_message = messages[-1]
-            assert last_message["role"] == "user" and isinstance(last_message["content"], str)
-            last_message["content"] = [
-                {"type": "text", "text": last_message["content"]},
-                *files,
-            ]
+        files = await _attach_images(self.hass, chat_log.content, messages)
+        perf.checkpoint(f"Process attachments ({files} files)")
 
         if structure and structure_name:
             model_args["response_format"] = {
@@ -570,7 +661,11 @@ class LumoBaseLLMEntity(Entity):
                         [
                             content
                             async for content in chat_log.async_add_delta_content_stream(
-                                self.entity_id, _transform_stream(chat_log, stream, self.entry.entry_id)
+                                self.entity_id,
+                                _transform_stream(
+                                    chat_log, stream, self.entry.entry_id, stream_state,
+                                    allow_client_tools=not single_request,
+                                ),
                             )
                         ]
                     )
@@ -580,11 +675,11 @@ class LumoBaseLLMEntity(Entity):
             except openai.OpenAIError as err:
                 raise self._lumo_error(err) from err
 
-            if not chat_log.unresponded_tool_results:
+            if single_request or not chat_log.unresponded_tool_results:
                 perf.checkpoint("No more tool calls, conversation complete")
                 break
 
-        if chat_log.unresponded_tool_results:
+        if not single_request and chat_log.unresponded_tool_results:
             # The loop ran out of iterations with a tool result as the last entry.
             # Home Assistant requires the log to end on assistant content and
             # otherwise fails the turn with "Last content in chat log is not an
@@ -600,7 +695,7 @@ class LumoBaseLLMEntity(Entity):
             try:
                 stream = await client.chat.completions.create(**final_args)
                 async for _content in chat_log.async_add_delta_content_stream(
-                    self.entity_id, _transform_stream(chat_log, stream, self.entry.entry_id)
+                    self.entity_id, _transform_stream(chat_log, stream, self.entry.entry_id, stream_state)
                 ):
                     pass
             except openai.OpenAIError as err:
@@ -614,6 +709,51 @@ class LumoBaseLLMEntity(Entity):
 
         _set_repair_issue(self.hass, self.entry, None)
         perf.summary()
+
+
+def _is_image(attachment: conversation.Attachment) -> bool:
+    mime_type = attachment.mime_type or guess_file_type(attachment.path)[0]
+    return bool(mime_type and mime_type.startswith("image/"))
+
+
+async def _attach_images(
+    hass: HomeAssistant,
+    chat_content: list[conversation.Content],
+    messages: list[ChatCompletionMessageParam],
+) -> int:
+    """Attach the images of the user turns still in `messages`; return how many.
+
+    Earlier turns keep their pictures so a follow-up can still refer to them, newest first up
+    to Lumo's per-request image limit. Only the latest turn's attachments can fail the request:
+    an earlier one's file may be gone (a temporary snapshot) or already failed its own turn.
+    """
+    latest = chat_content[-1]
+    users = [c for c in chat_content if isinstance(c, conversation.UserContent) and c.content]
+    user_messages = [m for m in messages if m["role"] == "user"]
+
+    def usable(content: conversation.UserContent) -> list[conversation.Attachment]:
+        if content is latest:
+            # Validate all of them, not just the newest ones the limit keeps.
+            for a in content.attachments:
+                if not _is_image(a):
+                    raise HomeAssistantError(f"Lumo only accepts images as attachments; `{a.path}` is not an image")
+            return list(content.attachments)
+        return [a for a in content.attachments if _is_image(a) and a.path.exists()]
+
+    budget = MAX_IMAGES_PER_REQUEST
+    for content, message in zip(reversed(users), reversed(user_messages)):
+        if budget <= 0:
+            break
+        if not content.attachments:
+            continue
+        attachments = (await hass.async_add_executor_job(usable, content))[-budget:]
+        if not attachments:
+            continue
+        files = await async_prepare_files_for_prompt(hass, [(a.path, a.mime_type) for a in attachments])
+        assert isinstance(message["content"], str)
+        message["content"] = [{"type": "text", "text": message["content"]}, *files]
+        budget -= len(files)
+    return MAX_IMAGES_PER_REQUEST - budget
 
 
 async def async_prepare_files_for_prompt(

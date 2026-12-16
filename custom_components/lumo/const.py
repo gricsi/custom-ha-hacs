@@ -24,6 +24,9 @@ CONF_FILENAMES = "filenames"
 CONF_MAX_TOKENS = "max_tokens"
 CONF_PROMPT = "prompt"
 CONF_ENTITIES_PROMPT = "entities_prompt"
+CONF_SERVER_TOOLS = "server_tools"
+SERVER_TOOLS = ["web_search", "web_extract", "weather"]
+
 CONF_REASONING_EFFORT = "reasoning_effort"
 CONF_RECOMMENDED = "recommended"
 CONF_TEMPERATURE = "temperature"
@@ -93,7 +96,6 @@ RECOMMENDED_AI_TASK_OPTIONS = {
 CONTEXT_TRUNCATE_STRATEGIES = [{"key": "clear", "label": "Clear All Messages"}]
 DEFAULT_CONTEXT_TRUNCATE_STRATEGY = CONTEXT_TRUNCATE_STRATEGIES[0]["key"]
 
-EVENT_AUTOMATION_REGISTERED = "automation_registered_via_lumo"
 EVENT_CONVERSATION_FINISHED = "lumo.conversation.finished"
 
 # Proton returns its own error envelope rather than OpenAI's {"error": {...}}:

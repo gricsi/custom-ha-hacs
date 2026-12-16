@@ -20,10 +20,11 @@ common mistake:
 
 ## More examples elsewhere
 
-This fork kept OmniConv's function executor system unchanged, so the ~22 function specs shipped by
+This fork kept OmniConv's function executor system, with safety fixes. Many function specs shipped by
 OmniConv and extended_openai_conversation work here **verbatim** — shopping list, calendar, weather,
-notify, TTS, web search and more. See [UPSTREAM.md](UPSTREAM.md) for a curated list, the two that
-need an edit first, and external projects (LLM Vision, ha-ai-memory) that can point at Lumo.
+notify, TTS, web search and more — but `add_automation` has been removed. See [UPSTREAM.md](UPSTREAM.md)
+for a curated list, compatibility notes, and external projects (LLM Vision, ha-ai-memory) that can
+point at Lumo.
 
 ## How to install a function
 

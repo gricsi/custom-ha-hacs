@@ -8,6 +8,7 @@ have not drifted from the documented examples they were copied from.
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -92,6 +93,39 @@ def test_presets_match_the_documented_examples(name: str) -> None:
     }
 
 
+def test_node_red_node_dump_leaves_out_credential_like_fields() -> None:
+    import asyncio
+    import tempfile
+
+    from homeassistant.core import HomeAssistant
+    from homeassistant.helpers.template import Template
+
+    node = {
+        "id": "n1", "type": "http request", "z": "t1", "x": 1, "y": 2, "name": "Weather",
+        "url": "http://example.com", "password": "p", "credentials": {"user": "u"}, "token": "t",
+        "apiKey": "k", "secret": "s", "authType": "bearer", "headers": {"Authorization": "Bearer t"},
+        "broker": "mqtt://user:hunter2@nas:1883/x",
+        "env": [{"name": "HOST", "value": "nas"}, {"name": "KEY", "password": "p", "type": "str"}],
+        "options": {"retry": 3, "nested": {"token": "t", "ok": True}},
+    }
+
+    async def main() -> str:
+        hass = HomeAssistant(tempfile.mkdtemp())
+        try:
+            template = Template(TOOL_PRESETS["node_red_flows"]["function"]["value_template"], hass)
+            return template.async_render({"value_json": [node], "node": "n1"}, parse_result=False)
+        finally:
+            await hass.async_stop(force=True)
+
+    lines = dict(line.split(": ", 1) for line in asyncio.run(main()).splitlines() if line.strip())
+    assert set(lines) == {"id", "type", "z", "name", "url", "broker", "env", "options"}
+    assert lines["name"] == "Weather"
+    assert lines["broker"] == "mqtt://nas:1883/x"
+    assert json.loads(lines["env"]) == [{"name": "HOST", "value": "nas"}, {"name": "KEY", "type": "str"}]
+    assert json.loads(lines["options"]) == {"retry": 3, "nested": {"ok": True}}
+    assert "hunter2" not in str(lines) and "Bearer" not in str(lines)
+
+
 def run_flow(user_input: dict | None, subentry_type: str = "conversation") -> dict:
     """Drive LumoSubentryFlowHandler.async_step_user on a bare HomeAssistant."""
     import asyncio
@@ -128,6 +162,7 @@ def test_a_new_agent_starts_with_the_short_form() -> None:
     assert fields == {
         "name",
         CONF_TOOLS,
+        "server_tools",
         CONF_NODE_RED_URL,
         CONF_NODE_RED_USERNAME,
         CONF_NODE_RED_PASSWORD,
@@ -140,6 +175,25 @@ def test_submitting_the_short_form_creates_the_agent() -> None:
     assert (result["type"], result["title"]) == ("create_entry", "Lumo voice")
     assert set(functions(result["data"])) == {"execute_services", "read_logs"}
     assert not {CONF_NODE_RED_URL, CONF_NODE_RED_PASSWORD, "customize", "name"} & set(result["data"])
+    assert result["data"]["server_tools"] == []
+
+
+@pytest.mark.parametrize("customize", [False, True])
+def test_short_form_preserves_selected_server_tools(customize):
+    result = run_flow({"name": "Lumo", CONF_TOOLS: [], "server_tools": ["weather"], "customize": customize})
+    assert result["options"]["server_tools"] == ["weather"]
+    if not customize:
+        assert result["data"]["server_tools"] == ["weather"]
+
+
+def test_short_form_offers_read_only_server_tools():
+    result = run_flow(None)
+    schema = result["data_schema"].schema
+    key = next(k for k in schema if str(k) == "server_tools")
+    assert key.default() == []
+    assert schema[key].config["options"] == ["web_search", "web_extract", "weather"]
+    assert schema[key].config["multiple"] is True
+    assert schema[key].config["mode"] == "list"
 
 
 def test_node_red_without_a_url_shows_an_error() -> None:

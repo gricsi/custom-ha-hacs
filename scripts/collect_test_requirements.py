@@ -25,6 +25,10 @@ import homeassistant
 # Every component helpers.py, entity.py or conversation.py imports. Their own
 # `dependencies` are walked transitively, so adding one here is usually enough.
 SEEDS = [
+    # AI Task imports camera/stream via after_dependencies, which are not walked.
+    "ai_task",
+    "camera",
+    "stream",
     "automation",
     "conversation",
     "energy",

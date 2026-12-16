@@ -126,6 +126,66 @@ def test_node_red_node_dump_leaves_out_credential_like_fields() -> None:
     assert "hunter2" not in str(lines) and "Bearer" not in str(lines)
 
 
+@pytest.mark.parametrize(
+    ("page", "first", "count", "footer"),
+    [
+        (None, "n0 ", 40, "Page 1 of 3 (100 nodes). Call again with the same tab and page=2 for the rest."),
+        (2, "n40 ", 40, "Page 2 of 3 (100 nodes). Call again with the same tab and page=3 for the rest."),
+        (3, "n80 ", 20, None),
+        (9, "n80 ", 20, None),
+        (0, "n0 ", 40, "Page 1 of 3"),
+    ],
+)
+def test_node_red_tab_listing_is_paged(page: int | None, first: str, count: int, footer: str | None) -> None:
+    import asyncio
+    import tempfile
+
+    from homeassistant.core import HomeAssistant
+    from homeassistant.helpers.template import Template
+
+    nodes = [{"id": "t1", "type": "tab", "label": "Heating"}] + [
+        {"id": f"n{i}", "type": "function", "z": "t1", "name": f"step {i}", "func": "return msg;"} for i in range(100)
+    ]
+    variables = {"value_json": nodes, "tab": "Heating"} | ({} if page is None else {"page": page})
+
+    async def main() -> str:
+        hass = HomeAssistant(tempfile.mkdtemp())
+        try:
+            template = Template(TOOL_PRESETS["node_red_flows"]["function"]["value_template"], hass)
+            return template.async_render(variables, parse_result=False)
+        finally:
+            await hass.async_stop(force=True)
+
+    lines = [line for line in asyncio.run(main()).splitlines() if line.strip()]
+    listed = [line for line in lines if line.startswith("n")]
+    assert listed[0].startswith(first)
+    assert len(listed) == count
+    if footer:
+        assert footer in lines[-1]
+    else:
+        assert not lines[-1].startswith("Page")
+
+
+def test_a_small_tab_has_no_page_footer() -> None:
+    import asyncio
+    import tempfile
+
+    from homeassistant.core import HomeAssistant
+    from homeassistant.helpers.template import Template
+
+    nodes = [{"id": "t1", "type": "tab", "label": "Lights"}, {"id": "a", "type": "inject", "z": "t1"}]
+
+    async def main() -> str:
+        hass = HomeAssistant(tempfile.mkdtemp())
+        try:
+            template = Template(TOOL_PRESETS["node_red_flows"]["function"]["value_template"], hass)
+            return template.async_render({"value_json": nodes, "tab": "lights"}, parse_result=False)
+        finally:
+            await hass.async_stop(force=True)
+
+    assert "Page" not in asyncio.run(main())
+
+
 def run_flow(user_input: dict | None, subentry_type: str = "conversation") -> dict:
     """Drive LumoSubentryFlowHandler.async_step_user on a bare HomeAssistant."""
     import asyncio

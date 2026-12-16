@@ -61,7 +61,7 @@ Read-only, and needs no code: it is a `template` function.
           'area': area_name(d),
           'entities': ns.entities,
         } | tojson }}
-      {%- elif '.' in t and states[t] and not d %}
+      {%- elif t is match('(?!.+__)(?!_)[\\da-z_]+(?<!_)\\.(?!_)[\\da-z_]+(?<!_)$') and states[t] and not d %}
       {{ t }}: not part of a device
       {%- else %}
       {{ t }}: no device or entity by that name

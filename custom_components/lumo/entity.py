@@ -78,6 +78,7 @@ if TYPE_CHECKING:
     from . import LumoConfigEntry
 
 MAX_TOOL_ITERATIONS = 10
+MAX_IMAGES_PER_REQUEST = 10  # Lumo's documented limit
 
 # Warn once the account is within this many requests of its per-window quota.
 # Lumo reports the remaining budget on every usage payload as
@@ -528,20 +529,8 @@ class LumoBaseLLMEntity(Entity):
 
         perf.checkpoint(f"Format tools ({len(model_args.get('tools', []))} tools)")
 
-        last_content = chat_log.content[-1]
-
-        if last_content.role == "user" and last_content.attachments:
-            files = await async_prepare_files_for_prompt(
-                self.hass,
-                [(a.path, a.mime_type) for a in last_content.attachments],
-            )
-            perf.checkpoint(f"Process attachments ({len(files)} files)")
-            last_message = messages[-1]
-            assert last_message["role"] == "user" and isinstance(last_message["content"], str)
-            last_message["content"] = [
-                {"type": "text", "text": last_message["content"]},
-                *files,
-            ]
+        files = await _attach_images(self.hass, chat_log.content, messages)
+        perf.checkpoint(f"Process attachments ({files} files)")
 
         if structure and structure_name:
             model_args["response_format"] = {
@@ -614,6 +603,51 @@ class LumoBaseLLMEntity(Entity):
 
         _set_repair_issue(self.hass, self.entry, None)
         perf.summary()
+
+
+def _is_image(attachment: conversation.Attachment) -> bool:
+    mime_type = attachment.mime_type or guess_file_type(attachment.path)[0]
+    return bool(mime_type and mime_type.startswith("image/"))
+
+
+async def _attach_images(
+    hass: HomeAssistant,
+    chat_content: list[conversation.Content],
+    messages: list[ChatCompletionMessageParam],
+) -> int:
+    """Attach the images of the user turns still in `messages`; return how many.
+
+    Earlier turns keep their pictures so a follow-up can still refer to them, newest first up
+    to Lumo's per-request image limit. Only the latest turn's attachments can fail the request:
+    an earlier one's file may be gone (a temporary snapshot) or already failed its own turn.
+    """
+    latest = chat_content[-1]
+    users = [c for c in chat_content if isinstance(c, conversation.UserContent) and c.content]
+    user_messages = [m for m in messages if m["role"] == "user"]
+
+    def usable(content: conversation.UserContent) -> list[conversation.Attachment]:
+        if content is latest:
+            # Validate all of them, not just the newest ones the limit keeps.
+            for a in content.attachments:
+                if not _is_image(a):
+                    raise HomeAssistantError(f"Lumo only accepts images as attachments; `{a.path}` is not an image")
+            return list(content.attachments)
+        return [a for a in content.attachments if _is_image(a) and a.path.exists()]
+
+    budget = MAX_IMAGES_PER_REQUEST
+    for content, message in zip(reversed(users), reversed(user_messages)):
+        if budget <= 0:
+            break
+        if not content.attachments:
+            continue
+        attachments = (await hass.async_add_executor_job(usable, content))[-budget:]
+        if not attachments:
+            continue
+        files = await async_prepare_files_for_prompt(hass, [(a.path, a.mime_type) for a in attachments])
+        assert isinstance(message["content"], str)
+        message["content"] = [{"type": "text", "text": message["content"]}, *files]
+        budget -= len(files)
+    return MAX_IMAGES_PER_REQUEST - budget
 
 
 async def async_prepare_files_for_prompt(

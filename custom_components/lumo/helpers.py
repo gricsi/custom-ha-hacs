@@ -1000,8 +1000,10 @@ class TemplateFunctionExecutor(FunctionExecutor):
         if isinstance(value_template, str):
             value_template = Template(value_template, hass)
 
+        # Templates cannot test Assist exposure, so hand them the exposed ids; set last so
+        # the model cannot supply its own list as an argument.
         return value_template.async_render(
-            arguments,
+            {**arguments, "exposed_entity_ids": [e["entity_id"] for e in exposed_entities]},
             parse_result=function.get("parse_result", False),
         )
 

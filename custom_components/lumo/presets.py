@@ -116,8 +116,15 @@ _NODE_RED_FLOWS = r"""
       {%- set nodes = value_json.flows if value_json is mapping else value_json %}
       {%- set want = (tab | default('', true)) | trim | lower %}
       {%- set one = (node | default('', true)) | trim %}
+      {%- macro clean(v, top=false) -%}
+      {%- if v is mapping -%}{ {%- for k, x in v.items() if k is not search('cred|pass|token|key|secret|auth|header', ignorecase=True) -%}{{ k | tojson }}: {{ clean(x) }}{{ ', ' if not loop.last }}{%- endfor -%} }
+      {%- elif v is string -%}{%- set s = v | regex_replace('(\\w+://)[^/@\\s]*@', '\\1') -%}{{ s if top else s | tojson }}
+      {%- elif v is iterable -%}[{%- for x in v -%}{{ clean(x) }}{{ ', ' if not loop.last }}{%- endfor -%}]
+      {%- else -%}{{ v | tojson }}
+      {%- endif -%}
+      {%- endmacro %}
       {%- if one != '' %}
-      {% for n in nodes if n.id == one %}{% for k, v in n.items() if k not in ('x','y','info') %}{{ k }}: {{ v }}
+      {% for n in nodes if n.id == one %}{% for k, v in n.items() if k not in ('x','y','info') and k is not search('cred|pass|token|key|secret|auth|header', ignorecase=True) %}{{ k }}: {{ clean(v, true) }}
       {% endfor %}{% endfor %}
       {%- elif want == '' %}
       {% for n in nodes if n.get('type') == 'tab' %}{{ n.get('label', '') | trim }}
@@ -145,7 +152,7 @@ _GET_DEVICE_INFO = r"""
       Read the details of the device behind an entity, or of a device by its name - what the
       device page in Home Assistant shows: manufacturer, model, firmware and hardware version,
       integration, configuration URL (its own web page), MAC address, area, and every entity on
-      the device with its state. Use before troubleshooting or explaining any hardware - why a
+      the device that is exposed to you, with its state. Use before troubleshooting or explaining any hardware - why a
       device is offline, how to restart or power it, what it is - instead of guessing what it is.
       Pass entity ids or device names; several at once is fine.
     parameters:
@@ -162,9 +169,9 @@ _GET_DEVICE_INFO = r"""
     value_template: |-
       {%- for t in targets | default([], true) %}
       {%- set d = device_id(t) %}
-      {%- if d %}
       {%- set ns = namespace(entities={}) %}
-      {%- for e in device_entities(d) %}{% set ns.entities = dict(ns.entities, **{e: states(e)}) %}{% endfor %}
+      {%- for e in (device_entities(d) if d else []) if e in exposed_entity_ids %}{% set ns.entities = dict(ns.entities, **{e: states(e)}) %}{% endfor %}
+      {%- if ns.entities %}
       {{ t }}: {{ {
           'device': device_attr(d, 'name_by_user') or device_attr(d, 'name'),
           'manufacturer': device_attr(d, 'manufacturer'),
@@ -178,7 +185,7 @@ _GET_DEVICE_INFO = r"""
           'area': area_name(d),
           'entities': ns.entities,
         } | tojson }}
-      {%- elif '.' in t and states[t] %}
+      {%- elif '.' in t and states[t] and not d %}
       {{ t }}: not part of a device
       {%- else %}
       {{ t }}: no device or entity by that name

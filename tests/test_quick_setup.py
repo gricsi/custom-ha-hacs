@@ -8,6 +8,7 @@ have not drifted from the documented examples they were copied from.
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -90,6 +91,39 @@ def test_presets_match_the_documented_examples(name: str) -> None:
     assert {k: v for k, v in preset["function"].items() if k not in ("resource", "username", "password")} == {
         k: v for k, v in example["function"].items() if k not in ("resource", "username", "password")
     }
+
+
+def test_node_red_node_dump_leaves_out_credential_like_fields() -> None:
+    import asyncio
+    import tempfile
+
+    from homeassistant.core import HomeAssistant
+    from homeassistant.helpers.template import Template
+
+    node = {
+        "id": "n1", "type": "http request", "z": "t1", "x": 1, "y": 2, "name": "Weather",
+        "url": "http://example.com", "password": "p", "credentials": {"user": "u"}, "token": "t",
+        "apiKey": "k", "secret": "s", "authType": "bearer", "headers": {"Authorization": "Bearer t"},
+        "broker": "mqtt://user:hunter2@nas:1883/x",
+        "env": [{"name": "HOST", "value": "nas"}, {"name": "KEY", "password": "p", "type": "str"}],
+        "options": {"retry": 3, "nested": {"token": "t", "ok": True}},
+    }
+
+    async def main() -> str:
+        hass = HomeAssistant(tempfile.mkdtemp())
+        try:
+            template = Template(TOOL_PRESETS["node_red_flows"]["function"]["value_template"], hass)
+            return template.async_render({"value_json": [node], "node": "n1"}, parse_result=False)
+        finally:
+            await hass.async_stop(force=True)
+
+    lines = dict(line.split(": ", 1) for line in asyncio.run(main()).splitlines() if line.strip())
+    assert set(lines) == {"id", "type", "z", "name", "url", "broker", "env", "options"}
+    assert lines["name"] == "Weather"
+    assert lines["broker"] == "mqtt://nas:1883/x"
+    assert json.loads(lines["env"]) == [{"name": "HOST", "value": "nas"}, {"name": "KEY", "type": "str"}]
+    assert json.loads(lines["options"]) == {"retry": 3, "nested": {"ok": True}}
+    assert "hunter2" not in str(lines) and "Bearer" not in str(lines)
 
 
 def run_flow(user_input: dict | None, subentry_type: str = "conversation") -> dict:

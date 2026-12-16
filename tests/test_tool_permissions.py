@@ -14,7 +14,7 @@ from custom_components.lumo.exceptions import EntityNotExposed
 from custom_components.lumo.helpers import NativeFunctionExecutor
 
 
-@pytest.mark.parametrize("name", ["read_logs", "read_config", "render_template", "get_traces", "add_automation"])
+@pytest.mark.parametrize("name", ["read_logs", "read_config", "render_template", "get_traces"])
 @pytest.mark.parametrize("identity", ["admin", "member", "deleted", None])
 def test_installation_tools_require_an_administrator(name, identity):
     async def main():

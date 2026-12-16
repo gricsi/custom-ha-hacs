@@ -1,7 +1,6 @@
 import logging
 import os
 import sqlite3
-import time
 from abc import ABC, abstractmethod
 from datetime import datetime, timedelta
 from typing import Any
@@ -9,19 +8,15 @@ from urllib import parse
 
 import homeassistant.util.dt as dt_util
 import voluptuous as vol
-import yaml
 from bs4 import BeautifulSoup
 from homeassistant.components import (
-    automation,
     conversation,
     energy,
     recorder,
     rest,
     scrape,
 )
-from homeassistant.components.automation.config import _async_validate_config_item
 from homeassistant.components.script.config import SCRIPT_ENTITY_SCHEMA
-from homeassistant.config import AUTOMATION_CONFIG_PATH
 from homeassistant.const import (
     CONF_ATTRIBUTE,
     CONF_METHOD,
@@ -32,7 +27,6 @@ from homeassistant.const import (
     CONF_TIMEOUT,
     CONF_VALUE_TEMPLATE,
     CONF_VERIFY_SSL,
-    SERVICE_RELOAD,
 )
 from homeassistant.core import HomeAssistant, ServiceCall, State
 from homeassistant.exceptions import HomeAssistantError, ServiceNotFound, TemplateError, Unauthorized
@@ -43,7 +37,7 @@ from homeassistant.helpers.service import async_extract_entity_ids
 from homeassistant.helpers.template import Template
 from homeassistant.util.json import json_loads
 
-from .const import CONF_PAYLOAD_TEMPLATE, DOMAIN, EVENT_AUTOMATION_REGISTERED
+from .const import CONF_PAYLOAD_TEMPLATE, DOMAIN
 from .exceptions import (
     CallServiceError,
     ConfigFileNotReadable,
@@ -229,6 +223,8 @@ def _iso_to_local(value: Any) -> Any:
 
 
 def _get_rest_data(hass, rest_config, arguments):
+    # Render into a copy: the caller's dict is the cached function config shared by every call.
+    rest_config = dict(rest_config)
     rest_config.setdefault(CONF_METHOD, rest.const.DEFAULT_METHOD)
     rest_config.setdefault(CONF_VERIFY_SSL, rest.const.DEFAULT_VERIFY_SSL)
     rest_config.setdefault(CONF_TIMEOUT, rest.data.DEFAULT_TIMEOUT)
@@ -296,8 +292,8 @@ class NativeFunctionExecutor(FunctionExecutor):
         exposed_entities,
     ):
         name = function["name"]
-        if name in {"read_config", "read_logs", "render_template", "get_traces", "add_automation"}:
-            # These tools inspect or change the installation beyond exposed entities.
+        if name in {"read_config", "read_logs", "render_template", "get_traces"}:
+            # These tools inspect the installation beyond exposed entities.
             # Read-only metadata describes side effects, not permission to read logs.
             context = getattr(user_input, "context", None)
             user_id = getattr(context, "user_id", None)
@@ -308,8 +304,6 @@ class NativeFunctionExecutor(FunctionExecutor):
             return await self.execute_service(hass, function, arguments, user_input, exposed_entities)
         if name == "execute_service_single":
             return await self.execute_service_single(hass, function, arguments, user_input, exposed_entities)
-        if name == "add_automation":
-            return await self.add_automation(hass, function, arguments, user_input, exposed_entities)
         if name == "read_config":
             return await self.read_config(hass, function, arguments, user_input, exposed_entities)
         if name == "read_logs":
@@ -389,46 +383,6 @@ class NativeFunctionExecutor(FunctionExecutor):
                 await self.execute_service_single(hass, function, service_argument, user_input, exposed_entities)
             )
         return result
-
-    async def add_automation(
-        self,
-        hass: HomeAssistant,
-        function,
-        arguments,
-        user_input: conversation.ConversationInput,
-        exposed_entities,
-    ):
-        automation_config = yaml.safe_load(arguments["automation_config"])
-        config = {"id": str(round(time.time() * 1000))}
-        if isinstance(automation_config, list):
-            config.update(automation_config[0])
-        if isinstance(automation_config, dict):
-            config.update(automation_config)
-
-        await _async_validate_config_item(hass, config, True, False)
-
-        automations = [config]
-        with open(
-            os.path.join(hass.config.config_dir, AUTOMATION_CONFIG_PATH),
-            "r",
-            encoding="utf-8",
-        ) as f:
-            current_automations = yaml.safe_load(f.read())
-
-        with open(
-            os.path.join(hass.config.config_dir, AUTOMATION_CONFIG_PATH),
-            "a" if current_automations else "w",
-            encoding="utf-8",
-        ) as f:
-            raw_config = yaml.dump(automations, allow_unicode=True, sort_keys=False)
-            f.write("\n" + raw_config)
-
-        await hass.services.async_call(automation.config.DOMAIN, SERVICE_RELOAD)
-        hass.bus.async_fire(
-            EVENT_AUTOMATION_REGISTERED,
-            {"automation_config": config, "raw_config": raw_config},
-        )
-        return "Success"
 
     async def read_config(
         self,
@@ -1209,6 +1163,9 @@ class CompositeFunctionExecutor(FunctionExecutor):
         return result
 
 
+MAX_SQLITE_ROWS = 500
+
+
 class SqliteFunctionExecutor(FunctionExecutor):
     def __init__(self) -> None:
         """initialize sqlite function"""
@@ -1265,21 +1222,29 @@ class SqliteFunctionExecutor(FunctionExecutor):
         template_arguments.update(arguments)
 
         q = Template(query, hass).async_render(template_arguments)
-        _LOGGER.info("Rendered query: %s", q)
+        _LOGGER.debug("Rendered query: %s", q)
 
-        with sqlite3.connect(db_url, uri=True) as conn:
-            cursor = conn.cursor().execute(q)
-            names = [description[0] for description in cursor.description]
+        return await hass.async_add_executor_job(_run_sqlite_query, db_url, q, function.get("single") is True)
 
-            if function.get("single") is True:
-                row = cursor.fetchone()
-                return {name: val for name, val in zip(names, row)}
 
-            rows = cursor.fetchall()
-            result = []
-            for row in rows:
-                result.append({name: val for name, val in zip(names, row)})
-            return result
+def _run_sqlite_query(db_url: str, query: str, single: bool):
+    """Run a read-only query off the event loop, capping the rows returned."""
+    with sqlite3.connect(db_url, uri=True) as conn:
+        cursor = conn.cursor().execute(query)
+        names = [description[0] for description in cursor.description]
+
+        if single:
+            row = cursor.fetchone()
+            return None if row is None else dict(zip(names, row))
+
+        rows = cursor.fetchmany(MAX_SQLITE_ROWS + 1)
+        result = [dict(zip(names, row)) for row in rows[:MAX_SQLITE_ROWS]]
+        if len(rows) > MAX_SQLITE_ROWS:
+            return {
+                "rows": result,
+                "truncated": f"Only the first {MAX_SQLITE_ROWS} rows are shown. Narrow the query to see the rest.",
+            }
+        return result
 
 
 FUNCTION_EXECUTORS: dict[str, FunctionExecutor] = {

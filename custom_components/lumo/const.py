@@ -93,7 +93,6 @@ RECOMMENDED_AI_TASK_OPTIONS = {
 CONTEXT_TRUNCATE_STRATEGIES = [{"key": "clear", "label": "Clear All Messages"}]
 DEFAULT_CONTEXT_TRUNCATE_STRATEGY = CONTEXT_TRUNCATE_STRATEGIES[0]["key"]
 
-EVENT_AUTOMATION_REGISTERED = "automation_registered_via_lumo"
 EVENT_CONVERSATION_FINISHED = "lumo.conversation.finished"
 
 # Proton returns its own error envelope rather than OpenAI's {"error": {...}}:

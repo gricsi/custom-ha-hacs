@@ -10,7 +10,8 @@ Verified rather than assumed:
 - all seven executors are implemented — `native`, `script`, `template`, `rest`, `scrape`,
   `composite`, `sqlite`
 - every `native` function the upstream examples call exists here — `execute_service`,
-  `add_automation`, `get_history`, `get_energy`, `get_statistics`, `get_user_from_user_id`
+  `get_history`, `get_energy`, `get_statistics`, `get_user_from_user_id` — except
+  `add_automation`, which is removed because tools stay read-only
 
 Copy any of them into the **Functions** box exactly as written.
 

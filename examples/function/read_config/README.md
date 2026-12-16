@@ -6,10 +6,6 @@ Lets the agent read your YAML configuration files so it can review them and sugg
 Read-only by design: this function cannot modify anything, so the agent hands you corrected YAML and
 you decide whether to paste it in.
 
-Worth knowing it isn't the only file-touching function, though — the separate `add_automation`
-native function *appends* to `automations.yaml`. It is off unless you added it to your Functions box,
-and enabling both gives the agent read access plus append access to that one file.
-
 ## Function
 
 ```yaml

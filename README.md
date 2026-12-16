@@ -87,7 +87,7 @@ Give Lumo its own read-only Node-RED user. The login is stored in the agent's fu
 Home Assistant's `.storage`, like every other function credential.
 
 Installation-wide native tools (**Read Home Assistant logs**, `read_config`, `render_template`,
-`get_traces`, and `add_automation`) require a signed-in administrator. Ordinary users and
+and `get_traces`) require a signed-in administrator. Ordinary users and
 voice satellites without a user cannot run them. This permission is separate from a tool's
 read-only annotation. Device control validates resolved entity, area, and device targets
 against Assist exposure and records the caller's context.

@@ -252,11 +252,7 @@ class CustomFunctionTool(llm.Tool):
                     " request -- ask for one item rather than everything -- and call again.]"
                 )
 
-            LOGGER.info(
-                "Custom function %s executed successfully with result: %s",
-                self.name,
-                result,
-            )
+            LOGGER.debug("Custom function %s returned %s characters", self.name, len(str(result)))
             return as_tool_result(result)
 
         except Exception as err:

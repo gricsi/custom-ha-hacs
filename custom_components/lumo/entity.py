@@ -13,6 +13,7 @@ import json
 import time
 from collections.abc import AsyncGenerator, Callable
 from dataclasses import dataclass, field
+from itertools import chain, pairwise
 from mimetypes import guess_file_type
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -235,22 +236,44 @@ def trim_messages(messages: list[ChatCompletionMessageParam], threshold: int) ->
     """Drop the oldest turns until the conversation is estimated under `threshold` tokens.
 
     The estimate is four characters to a token, which is close enough to keep a long
-    conversation (or a restored history) from crowding out the current turn. Whole turns go,
-    oldest first, each from its user message on, so a tool call is never separated from its
-    result; the current turn always stays even if it alone is over. System messages are
-    never dropped and not counted: exposed entities can make the prompt alone exceed the
-    threshold, which would otherwise discard all history every turn. Zero disables trimming.
+    conversation (or a restored history) from crowding out the current turn. Earlier turns
+    first lose their tool calls and results, which are usually most of the size: a turn that
+    read the whole house would otherwise be dropped together with its question and answer,
+    leaving the next "and does that make sense?" with nothing to refer to. Only then do whole
+    turns go, oldest first. Each call goes with its result, so the request stays valid; the
+    current turn is kept whole even if it alone is over. System messages are never dropped
+    and not counted: exposed entities can make the prompt alone exceed the threshold, which
+    would otherwise discard all history every turn. Zero disables trimming.
     """
     system = [m for m in messages if m["role"] == "system"]
     conversation_only = [m for m in messages if m["role"] != "system"]
     turn_starts = [i for i, m in enumerate(conversation_only) if m["role"] == "user"]
-    if not threshold or not turn_starts:
+
+    def fits(kept: list[ChatCompletionMessageParam]) -> bool:
+        return len(_serialize_json(kept)) // 4 <= threshold
+
+    if not threshold or not turn_starts or fits(conversation_only):
         return messages
-    for start in [0, *turn_starts]:
-        kept = conversation_only[start:]
-        if len(_serialize_json(kept)) // 4 <= threshold or start == turn_starts[-1]:
-            break
-    return messages if start == 0 else system + kept
+    current = conversation_only[turn_starts[-1] :]
+    earlier = [_text_only(conversation_only[a:b]) for a, b in pairwise(turn_starts)]
+    while earlier and not fits([*chain.from_iterable(earlier), *current]):
+        earlier.pop(0)
+    return [*system, *chain.from_iterable(earlier), *current]
+
+
+def _text_only(turn: list[ChatCompletionMessageParam]) -> list[ChatCompletionMessageParam]:
+    """A finished turn without its tool calls and results: what was asked and what was said."""
+    kept: list[ChatCompletionMessageParam] = []
+    for message in turn:
+        if message["role"] == "tool":
+            continue
+        if message["role"] == "assistant" and message.get("tool_calls"):
+            if not message.get("content"):
+                continue
+            kept.append(ChatCompletionAssistantMessageParam(role="assistant", content=message["content"]))
+            continue
+        kept.append(message)
+    return kept
 
 
 def _convert_content_to_messages(

@@ -201,7 +201,9 @@
         "execute_services": "Control devices",
         "read_logs": "Read Home Assistant logs",
         "node_red_flows": "Read Node-RED flows",
-        "get_device_info": "Read device details"
+        "get_device_info": "Read device details",
+        "get_history": "Read state history",
+        "get_statistics": "Read long-term statistics"
       }
     },
     "sidebar": {

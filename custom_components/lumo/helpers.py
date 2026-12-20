@@ -85,6 +85,11 @@ LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
 
 DEFAULT_LOG_ENTRIES = 25
 MAX_LOG_ENTRIES = 100
+
+# A sensor reporting every few seconds has thousands of states a day; sent whole, a
+# two-day window alone would outgrow the request. Refused with a hint rather than cut, so
+# the model knows to narrow the window or turn to get_statistics.
+MAX_HISTORY_STATES = 500
 DEFAULT_RAW_LOG_LINES = 100
 MAX_RAW_LOG_LINES = 500
 
@@ -869,6 +874,9 @@ class NativeFunctionExecutor(FunctionExecutor):
         start_time = self.as_utc(start_time, now - one_day, "start_time not valid")
         end_time = self.as_utc(end_time, start_time + one_day, "end_time not valid")
 
+        # The recorder reads an empty list as every entity, exposed or not.
+        if not entity_ids:
+            raise HomeAssistantError("entity_ids is required")
         self.validate_entity_ids(hass, entity_ids, exposed_entities)
 
         with recorder.util.session_scope(hass=hass, read_only=True) as session:
@@ -886,6 +894,11 @@ class NativeFunctionExecutor(FunctionExecutor):
                 no_attributes,
             )
 
+        if (count := sum(len(states) for states in result.values())) > MAX_HISTORY_STATES:
+            raise HomeAssistantError(
+                f"{count} state changes, more than {MAX_HISTORY_STATES}: ask for a shorter period or fewer"
+                " entities, or use get_statistics for a numeric sensor"
+            )
         return [[self.as_dict(item) for item in sublist] for sublist in result.values()]
 
     async def get_energy(
@@ -919,18 +932,25 @@ class NativeFunctionExecutor(FunctionExecutor):
         exposed_entities,
     ):
         statistic_ids = arguments.get("statistic_ids", [])
-        start_time = dt_util.as_utc(dt_util.parse_datetime(arguments["start_time"]))
-        end_time = dt_util.as_utc(dt_util.parse_datetime(arguments["end_time"]))
+        now = dt_util.utcnow()
+        start_time = self.as_utc(arguments.get("start_time"), now - timedelta(days=1), "start_time not valid")
+        end_time = self.as_utc(arguments.get("end_time"), now, "end_time not valid")
+
+        # Statistics are kept per entity like history, so the same exposure rule applies;
+        # an empty list would otherwise read every sensor's.
+        if not statistic_ids:
+            raise HomeAssistantError("statistic_ids is required")
+        self.validate_entity_ids(hass, statistic_ids, exposed_entities)
 
         return await recorder.get_instance(hass).async_add_executor_job(
             recorder.statistics.statistics_during_period,
             hass,
             start_time,
             end_time,
-            statistic_ids,
+            set(statistic_ids),
             arguments.get("period", "day"),
             arguments.get("units"),
-            arguments.get("types", {"change"}),
+            set(arguments.get("types") or {"change"}),
         )
 
     def as_utc(self, value: str, default_value, parse_error_message: str):

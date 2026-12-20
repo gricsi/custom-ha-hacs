@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 from homeassistant.core import Context, HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import llm
 from homeassistant.helpers.template import Template
 
@@ -224,3 +225,56 @@ def test_function_results_are_not_logged(caplog):
     run(body)
     assert "secret_lookup returned 12 characters" in caplog.text
     assert "s3cr3t-value" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("name", "arguments"),
+    [
+        ("get_history", {"entity_ids": []}),
+        ("get_history", {"entity_ids": ["sensor.hidden"]}),
+        ("get_statistics", {"statistic_ids": []}),
+        ("get_statistics", {"statistic_ids": ["sensor.hidden"]}),
+    ],
+)
+def test_history_and_statistics_read_only_exposed_entities(name, arguments):
+    """An empty list is every entity to the recorder; an unexposed one is not the agent's to read."""
+
+    async def body(hass):
+        hass.states.async_set("sensor.hidden", "1")
+        hass.states.async_set("sensor.shown", "2")
+        with pytest.raises(HomeAssistantError):
+            await NativeFunctionExecutor().execute(
+                hass, {"name": name}, arguments, None, [{"entity_id": "sensor.shown"}]
+            )
+
+    run(body)
+
+
+@pytest.mark.parametrize(
+    ("states", "refused"), [(helpers.MAX_HISTORY_STATES, False), (helpers.MAX_HISTORY_STATES + 1, True)]
+)
+def test_history_over_the_cap_is_refused_with_a_hint(monkeypatch, states, refused):
+    import contextlib
+
+    import homeassistant.components.recorder.history  # noqa: F401  -- loaded by recorder setup in a real run
+    from homeassistant.components import recorder
+
+    found = {"sensor.shown": [{"state": "1", "last_changed": "2026-12-19T00:00:00+00:00"}] * states}
+    monkeypatch.setattr(recorder.util, "session_scope", lambda **kwargs: contextlib.nullcontext())
+    monkeypatch.setattr(
+        recorder,
+        "get_instance",
+        lambda hass: SimpleNamespace(async_add_executor_job=lambda *args: asyncio.sleep(0, found)),
+    )
+
+    async def body(hass):
+        hass.states.async_set("sensor.shown", "1")
+        return await NativeFunctionExecutor().get_history(
+            hass, {}, {"entity_ids": ["sensor.shown"]}, None, [{"entity_id": "sensor.shown"}]
+        )
+
+    if refused:
+        with pytest.raises(HomeAssistantError, match="get_statistics"):
+            run(body)
+    else:
+        assert len(run(body)[0]) == states

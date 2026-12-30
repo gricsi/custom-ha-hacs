@@ -37,11 +37,13 @@ from homeassistant.helpers.script import Script
 from homeassistant.helpers.service import async_extract_entity_ids
 from homeassistant.helpers.template import Template
 from homeassistant.util.json import json_loads
+from homeassistant.util.yaml import dump as yaml_dump
 
 from .const import CONF_PAYLOAD_TEMPLATE, DOMAIN
 from .exceptions import (
     CallServiceError,
     ConfigFileNotReadable,
+    DashboardNotFound,
     EntityNotExposed,
     EntityNotFound,
     FunctionNotFound,
@@ -116,6 +118,10 @@ MAX_TEMPLATE_RESULT_CHARS = 20000
 # get_traces reads hass.data["trace"], the store behind the automation editor's Traces page.
 # The literal key for the same reason as LOG_FILE_DATA_KEY: the constant has moved before.
 TRACE_DATA_KEY = "trace"
+
+# read_dashboard reads hass.data["lovelace"].dashboards; the default dashboard is keyed None.
+LOVELACE_DATA_KEY = "lovelace"
+DEFAULT_DASHBOARD = "lovelace"
 TRACEABLE_DOMAINS = ("automation", "script")
 DEFAULT_TRACE_RUNS = 5
 MAX_TRACE_RUNS = 20
@@ -298,7 +304,7 @@ class NativeFunctionExecutor(FunctionExecutor):
         exposed_entities,
     ):
         name = function["name"]
-        if name in {"read_config", "read_logs", "render_template", "get_traces"}:
+        if name in {"read_config", "read_logs", "render_template", "get_traces", "read_dashboard"}:
             # These tools inspect the installation beyond exposed entities.
             # Read-only metadata describes side effects, not permission to read logs.
             context = getattr(user_input, "context", None)
@@ -312,6 +318,8 @@ class NativeFunctionExecutor(FunctionExecutor):
             return await self.execute_service_single(hass, function, arguments, user_input, exposed_entities)
         if name == "read_config":
             return await self.read_config(hass, function, arguments, user_input, exposed_entities)
+        if name == "read_dashboard":
+            return await self.read_dashboard(hass, function, arguments, user_input, exposed_entities)
         if name == "read_logs":
             return await self.read_logs(hass, function, arguments, user_input, exposed_entities)
         if name == "render_template":
@@ -431,6 +439,49 @@ class NativeFunctionExecutor(FunctionExecutor):
             "exists": True,
             "truncated": len(content) > MAX_CONFIG_FILE_CHARS,
             "content": content[:MAX_CONFIG_FILE_CHARS],
+        }
+
+    async def read_dashboard(
+        self,
+        hass: HomeAssistant,
+        function,
+        arguments,
+        user_input: conversation.ConversationInput,
+        exposed_entities,
+    ):
+        """List dashboards, or return one dashboard's YAML, as the raw configuration editor shows it."""
+        data = hass.data.get(LOVELACE_DATA_KEY)
+        dashboards = getattr(data, "dashboards", None) or {}
+        wanted = str(arguments.get("dashboard") or "").strip().strip("/").lower()
+        if not wanted:
+            return {
+                "dashboards": [
+                    {
+                        "dashboard": url_path or DEFAULT_DASHBOARD,
+                        "title": (getattr(board, "config", None) or {}).get("title") or "Overview",
+                        "mode": board.mode,
+                    }
+                    for url_path, board in dashboards.items()
+                ]
+            }
+
+        key = None if wanted == DEFAULT_DASHBOARD else wanted
+        if key not in dashboards:
+            raise DashboardNotFound(wanted, [url_path or DEFAULT_DASHBOARD for url_path in dashboards])
+
+        from homeassistant.components.lovelace.const import ConfigNotFound
+
+        try:
+            config = await dashboards[key].async_load(False)
+        except ConfigNotFound:
+            return {"dashboard": wanted, "auto_generated": True, "truncated": False, "yaml": ""}
+
+        content = yaml_dump(config)
+        return {
+            "dashboard": wanted,
+            "auto_generated": False,
+            "truncated": len(content) > MAX_CONFIG_FILE_CHARS,
+            "yaml": content[:MAX_CONFIG_FILE_CHARS],
         }
 
     async def read_logs(

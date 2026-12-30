@@ -101,6 +101,26 @@ def test_a_large_system_prompt_does_not_count() -> None:
     assert trim_messages(messages, 1_000) == messages
 
 
+def test_an_earlier_turn_loses_its_tool_traffic_before_its_text() -> None:
+    """A turn that read the whole house was dropped with its question and answer, so the
+    next "and does that make sense?" was answered as the first message of a conversation."""
+    looked_up = [
+        {"role": "user", "content": "Why is the heat pump running?"},
+        {"role": "assistant", "content": None, "tool_calls": [{"id": "t0", "type": "function"}]},
+        {"role": "tool", "tool_call_id": "t0", "content": "s" * 10_000},
+        {"role": "assistant", "content": "Checking.", "tool_calls": [{"id": "t2", "type": "function"}]},
+        {"role": "tool", "tool_call_id": "t2", "content": "s" * 10_000},
+        {"role": "assistant", "content": "The zone valves are closed."},
+    ]
+    assert trim_messages([SYSTEM, *looked_up, *CURRENT], 300) == [
+        SYSTEM,
+        {"role": "user", "content": "Why is the heat pump running?"},
+        {"role": "assistant", "content": "Checking."},
+        {"role": "assistant", "content": "The zone valves are closed."},
+        *CURRENT,
+    ]
+
+
 def test_only_as_many_old_turns_are_dropped_as_needed() -> None:
     """Dropping everything once over the threshold meant that after one large tool result,
     every later turn lost all of its context. The oldest turns go first, one at a time."""

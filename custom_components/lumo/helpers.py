@@ -37,11 +37,13 @@ from homeassistant.helpers.script import Script
 from homeassistant.helpers.service import async_extract_entity_ids
 from homeassistant.helpers.template import Template
 from homeassistant.util.json import json_loads
+from homeassistant.util.yaml import dump as yaml_dump
 
 from .const import CONF_PAYLOAD_TEMPLATE, DOMAIN
 from .exceptions import (
     CallServiceError,
     ConfigFileNotReadable,
+    DashboardNotFound,
     EntityNotExposed,
     EntityNotFound,
     FunctionNotFound,
@@ -85,6 +87,11 @@ LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
 
 DEFAULT_LOG_ENTRIES = 25
 MAX_LOG_ENTRIES = 100
+
+# A sensor reporting every few seconds has thousands of states a day; sent whole, a
+# two-day window alone would outgrow the request. Refused with a hint rather than cut, so
+# the model knows to narrow the window or turn to get_statistics.
+MAX_HISTORY_STATES = 500
 DEFAULT_RAW_LOG_LINES = 100
 MAX_RAW_LOG_LINES = 500
 
@@ -111,6 +118,10 @@ MAX_TEMPLATE_RESULT_CHARS = 20000
 # get_traces reads hass.data["trace"], the store behind the automation editor's Traces page.
 # The literal key for the same reason as LOG_FILE_DATA_KEY: the constant has moved before.
 TRACE_DATA_KEY = "trace"
+
+# read_dashboard reads hass.data["lovelace"].dashboards; the default dashboard is keyed None.
+LOVELACE_DATA_KEY = "lovelace"
+DEFAULT_DASHBOARD = "lovelace"
 TRACEABLE_DOMAINS = ("automation", "script")
 DEFAULT_TRACE_RUNS = 5
 MAX_TRACE_RUNS = 20
@@ -293,7 +304,7 @@ class NativeFunctionExecutor(FunctionExecutor):
         exposed_entities,
     ):
         name = function["name"]
-        if name in {"read_config", "read_logs", "render_template", "get_traces"}:
+        if name in {"read_config", "read_logs", "render_template", "get_traces", "read_dashboard"}:
             # These tools inspect the installation beyond exposed entities.
             # Read-only metadata describes side effects, not permission to read logs.
             context = getattr(user_input, "context", None)
@@ -307,6 +318,8 @@ class NativeFunctionExecutor(FunctionExecutor):
             return await self.execute_service_single(hass, function, arguments, user_input, exposed_entities)
         if name == "read_config":
             return await self.read_config(hass, function, arguments, user_input, exposed_entities)
+        if name == "read_dashboard":
+            return await self.read_dashboard(hass, function, arguments, user_input, exposed_entities)
         if name == "read_logs":
             return await self.read_logs(hass, function, arguments, user_input, exposed_entities)
         if name == "render_template":
@@ -426,6 +439,49 @@ class NativeFunctionExecutor(FunctionExecutor):
             "exists": True,
             "truncated": len(content) > MAX_CONFIG_FILE_CHARS,
             "content": content[:MAX_CONFIG_FILE_CHARS],
+        }
+
+    async def read_dashboard(
+        self,
+        hass: HomeAssistant,
+        function,
+        arguments,
+        user_input: conversation.ConversationInput,
+        exposed_entities,
+    ):
+        """List dashboards, or return one dashboard's YAML, as the raw configuration editor shows it."""
+        data = hass.data.get(LOVELACE_DATA_KEY)
+        dashboards = getattr(data, "dashboards", None) or {}
+        wanted = str(arguments.get("dashboard") or "").strip().strip("/").lower()
+        if not wanted:
+            return {
+                "dashboards": [
+                    {
+                        "dashboard": url_path or DEFAULT_DASHBOARD,
+                        "title": (getattr(board, "config", None) or {}).get("title") or "Overview",
+                        "mode": board.mode,
+                    }
+                    for url_path, board in dashboards.items()
+                ]
+            }
+
+        key = None if wanted == DEFAULT_DASHBOARD else wanted
+        if key not in dashboards:
+            raise DashboardNotFound(wanted, [url_path or DEFAULT_DASHBOARD for url_path in dashboards])
+
+        from homeassistant.components.lovelace.const import ConfigNotFound
+
+        try:
+            config = await dashboards[key].async_load(False)
+        except ConfigNotFound:
+            return {"dashboard": wanted, "auto_generated": True, "truncated": False, "yaml": ""}
+
+        content = yaml_dump(config)
+        return {
+            "dashboard": wanted,
+            "auto_generated": False,
+            "truncated": len(content) > MAX_CONFIG_FILE_CHARS,
+            "yaml": content[:MAX_CONFIG_FILE_CHARS],
         }
 
     async def read_logs(
@@ -869,6 +925,9 @@ class NativeFunctionExecutor(FunctionExecutor):
         start_time = self.as_utc(start_time, now - one_day, "start_time not valid")
         end_time = self.as_utc(end_time, start_time + one_day, "end_time not valid")
 
+        # The recorder reads an empty list as every entity, exposed or not.
+        if not entity_ids:
+            raise HomeAssistantError("entity_ids is required")
         self.validate_entity_ids(hass, entity_ids, exposed_entities)
 
         with recorder.util.session_scope(hass=hass, read_only=True) as session:
@@ -886,6 +945,11 @@ class NativeFunctionExecutor(FunctionExecutor):
                 no_attributes,
             )
 
+        if (count := sum(len(states) for states in result.values())) > MAX_HISTORY_STATES:
+            raise HomeAssistantError(
+                f"{count} state changes, more than {MAX_HISTORY_STATES}: ask for a shorter period or fewer"
+                " entities, or use get_statistics for a numeric sensor"
+            )
         return [[self.as_dict(item) for item in sublist] for sublist in result.values()]
 
     async def get_energy(
@@ -919,18 +983,25 @@ class NativeFunctionExecutor(FunctionExecutor):
         exposed_entities,
     ):
         statistic_ids = arguments.get("statistic_ids", [])
-        start_time = dt_util.as_utc(dt_util.parse_datetime(arguments["start_time"]))
-        end_time = dt_util.as_utc(dt_util.parse_datetime(arguments["end_time"]))
+        now = dt_util.utcnow()
+        start_time = self.as_utc(arguments.get("start_time"), now - timedelta(days=1), "start_time not valid")
+        end_time = self.as_utc(arguments.get("end_time"), now, "end_time not valid")
+
+        # Statistics are kept per entity like history, so the same exposure rule applies;
+        # an empty list would otherwise read every sensor's.
+        if not statistic_ids:
+            raise HomeAssistantError("statistic_ids is required")
+        self.validate_entity_ids(hass, statistic_ids, exposed_entities)
 
         return await recorder.get_instance(hass).async_add_executor_job(
             recorder.statistics.statistics_during_period,
             hass,
             start_time,
             end_time,
-            statistic_ids,
+            set(statistic_ids),
             arguments.get("period", "day"),
             arguments.get("units"),
-            arguments.get("types", {"change"}),
+            set(arguments.get("types") or {"change"}),
         )
 
     def as_utc(self, value: str, default_value, parse_error_message: str):

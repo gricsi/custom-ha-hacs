@@ -3,9 +3,9 @@
 A new user ticks the tools they want and, for Node-RED, gives a URL and a login; this turns
 that into the function YAML the agent runs, so nobody has to write it to get started.
 
-read_logs, node_red_flows and get_device_info are copied from examples/function/*/README.md, which stay the
-documentation; tests/test_quick_setup.py fails if they drift apart. All three only read, and
-say so in their annotations.
+read_logs, node_red_flows, get_device_info, get_history and get_statistics are copied from
+examples/function/*/README.md, which stay the documentation; tests/test_quick_setup.py fails
+if they drift apart. All of them only read, and say so in their annotations.
 """
 
 # The Node-RED value_template is one long Jinja line, verbatim from the example.
@@ -202,11 +202,97 @@ _GET_DEVICE_INFO = r"""
       {%- endfor %}
 """
 
+_GET_HISTORY = r"""
+- spec:
+    name: get_history
+    title: Read state history
+    annotations:
+      read_only: true
+      destructive: false
+      idempotent: true
+      open_world: false
+    description: >-
+      Read how exposed entities changed state over a period, from the recorder: every state
+      with the time it took it. Use for questions about the past that the current state cannot
+      answer - when something switched on or off, how long it ran, what a value was yesterday.
+      Times are ISO 8601; without a timezone they are Home Assistant's local time. Keep the
+      period and the entity list small: more than 500 states in total is refused. For numeric
+      sensors over days, use get_statistics instead.
+    parameters:
+      type: object
+      properties:
+        entity_ids:
+          type: array
+          items:
+            type: string
+          description: Exposed entity ids, for example binary_sensor.heat_pump_heating.
+        start_time:
+          type: string
+          description: Start of the period. Default 24 hours ago.
+        end_time:
+          type: string
+          description: End of the period. Default 24 hours after start_time, so give it for longer periods.
+      required: [entity_ids]
+  function:
+    type: native
+    name: get_history
+"""
+
+_GET_STATISTICS = r"""
+- spec:
+    name: get_statistics
+    title: Read long-term statistics
+    annotations:
+      read_only: true
+      destructive: false
+      idempotent: true
+      open_world: false
+    description: >-
+      Read the recorder's long-term statistics of exposed sensors, per period: the change of
+      a meter (such as energy in kWh), or the mean, min and max of a measurement. Kept for
+      years, so use it for consumption, averages and trends over days or longer. Only sensors
+      with a state class have statistics; for on/off entities use get_history. Times are
+      ISO 8601; without a timezone they are Home Assistant's local time. In the result, start
+      and end of each period are Unix timestamps in seconds.
+    parameters:
+      type: object
+      properties:
+        statistic_ids:
+          type: array
+          items:
+            type: string
+          description: Exposed sensor entity ids, for example sensor.house_energy_consumption.
+        start_time:
+          type: string
+          description: Start of the period. Default 24 hours ago.
+        end_time:
+          type: string
+          description: End of the period. Default now.
+        period:
+          type: string
+          enum: [5minute, hour, day, week, month]
+          description: Length of each row. Default day.
+        types:
+          type: array
+          items:
+            type: string
+            enum: [change, mean, min, max, sum, state]
+          description: >-
+            What to return per period. Default change, the right one for meters; use mean, min
+            and max for measurements such as temperature.
+      required: [statistic_ids]
+  function:
+    type: native
+    name: get_statistics
+"""
+
 TOOL_PRESETS: dict[str, dict[str, Any]] = {
     "execute_services": DEFAULT_CONF_FUNCTIONS[0],
     "read_logs": yaml.safe_load(_READ_LOGS)[0],
     "node_red_flows": yaml.safe_load(_NODE_RED_FLOWS)[0],
     "get_device_info": yaml.safe_load(_GET_DEVICE_INFO)[0],
+    "get_history": yaml.safe_load(_GET_HISTORY)[0],
+    "get_statistics": yaml.safe_load(_GET_STATISTICS)[0],
 }
 
 

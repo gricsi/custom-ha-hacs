@@ -77,7 +77,8 @@ from `GET /models`, labelled with each model's context window.
 ### Adding a conversation agent
 
 Adding an agent asks only for a name and the tools to give it — **Control devices**, **Read Home
-Assistant logs**, **Read device details**, **Read Node-RED flows** — plus the Node-RED URL and login
+Assistant logs**, **Read device details**, **Read state history**, **Read long-term statistics**,
+**Read Node-RED flows** — plus the Node-RED URL and login
 if you tick that one.
 Everything else starts on the recommended settings, and the function YAML is generated for you.
 The log and Node-RED tools are read-only and say so to Home Assistant. Leaving **Control devices**
@@ -100,7 +101,7 @@ Node-RED flow dumps recursively redact credential-like fields and strip URL user
 are no longer logged at INFO, and SQLite queries return at most 500 rows.
 
 Installation-wide native tools (**Read Home Assistant logs**, `read_config`, `render_template`,
-and `get_traces`) require a signed-in administrator. Ordinary users and
+`get_traces` and `read_dashboard`) require a signed-in administrator. Ordinary users and
 voice satellites without a user cannot run them. This permission is separate from a tool's
 read-only annotation. Device control validates resolved entity, area, and device targets
 against Assist exposure and records the caller's context.

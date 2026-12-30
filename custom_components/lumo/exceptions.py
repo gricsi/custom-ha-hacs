@@ -93,6 +93,20 @@ class ConfigFileNotReadable(HomeAssistantError):
         return f"reading '{self.filename}' is not allowed. Readable files are: {', '.join(self.allowed)}"
 
 
+class DashboardNotFound(HomeAssistantError):
+    """When read_dashboard is asked for a dashboard that does not exist."""
+
+    def __init__(self, dashboard: str, available: list[str]) -> None:
+        """Initialize error."""
+        super().__init__(self, f"no dashboard '{dashboard}'")
+        self.dashboard = dashboard
+        self.available = available
+
+    def __str__(self) -> str:
+        """Return string representation."""
+        return f"no dashboard '{self.dashboard}'. Dashboards are: {', '.join(self.available)}"
+
+
 class SystemLogUnavailable(HomeAssistantError):
     """When the Logs page's deduplicated error list cannot be read."""
 
